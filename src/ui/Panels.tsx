@@ -1,43 +1,9 @@
 import { POLLUTIONS, type PollutionId } from "../sim/model";
 import { ACTIONS, SCENARIOS, verdict, VERDICT_LABEL, actionById } from "../sim/content";
-import { GUIDE } from "../game/guide";
+import { HoldButton, Intervention } from "./Interventions";
 import type { Game } from "../game/Game";
 
 export const VERDICT_CLASS = { eff: "chip-ok", part: "chip-part", no: "chip-no", risk: "chip-risk" } as const;
-
-export function GuidedPanel({ game }: { game: Game }) {
-  const i = game.guideStep;
-  const s = GUIDE[i];
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between text-xs text-slate-400">
-        <span>Visite guidée · {i + 1}/{GUIDE.length}</span>
-        <label className="flex items-center gap-1.5">
-          <input type="checkbox" checked={game.guideAuto} onChange={(e) => { game.guideAuto = e.target.checked; game.guideElapsed = 0; game.emit(); }} />
-          Lecture auto (≈ 4 min)
-        </label>
-      </div>
-      <div className="flex gap-1" aria-hidden>
-        {GUIDE.map((g, k) => (
-          <button key={g.title} tabIndex={-1} title={g.title} onClick={() => game.goStep(k)}
-            className={`h-1.5 flex-1 rounded-full ${k < i ? "bg-cyan-500" : k === i ? "bg-cyan-200" : "bg-white/15"}`} />
-        ))}
-      </div>
-      <h2 className="text-lg font-bold leading-tight text-white">{s.title}</h2>
-      <p className="text-sm leading-relaxed text-slate-200">{s.text}</p>
-      <p className="rounded-lg border-l-4 border-cyan-400 bg-cyan-400/10 px-3 py-2 text-sm font-medium text-cyan-100">💡 {s.takeaway}</p>
-      <div className="flex gap-2">
-        <button className="btn" disabled={i === 0} onClick={() => game.goStep(i - 1)}>← Précédent</button>
-        {i < GUIDE.length - 1 ? (
-          <button className="btn btn-primary flex-1" onClick={() => game.goStep(i + 1)}>Suivant →</button>
-        ) : (
-          <button className="btn btn-primary flex-1" onClick={() => { game.modal = "compare"; game.emit(); }}>Comparer les 5 pollutions</button>
-        )}
-      </div>
-      {i === GUIDE.length - 1 && <button className="btn w-full" onClick={() => game.startInvestigation()}>🔎 À la classe de mener l'enquête</button>}
-    </div>
-  );
-}
 
 function ActionList({ game }: { game: Game }) {
   const active = Object.keys(game.sim.sources) as PollutionId[];
@@ -234,7 +200,10 @@ export function InspectCard({ game }: { game: Game }) {
             ))}
           </ul>
         ) : <p>La sonde attend un prélèvement : eau, sédiments et observation des berges.</p>}
-        {game.mode === "investigate" && <button className="btn btn-primary w-full" onClick={() => game.takeSample(ins.id)}>🧪 Prélever un échantillon</button>}
+        {game.mode !== "guided" && (
+          <HoldButton key={ins.id} label={game.mode === "investigate" ? "🧪 Maintenir pour remplir le flacon" : "🧪 Maintenir pour échantillonner"} tick="fill" duration={1200}
+            onDone={() => (game.mode === "investigate" ? game.takeSample(ins.id) : game.sampleStation(ins.id))} />
+        )}
       </>
     );
   } else if (ins.kind === "source") {
@@ -256,6 +225,7 @@ export function InspectCard({ game }: { game: Game }) {
       <>
         <p>{active ? (flowing ? sc.clue : "La source est désormais maîtrisée : le rejet est fortement réduit.") : calm[ins.id]}</p>
         {!investigating && <p className="text-slate-400"><b className="text-slate-200">{sc.title}.</b> {sc.source}</p>}
+        {ins.id === "oil" && active && !investigating && game.mode !== "guided" && sim.actions.tank === undefined && <Intervention key="tank" game={game} action="tank" />}
         {game.mode === "lab" && (
           <button className="btn btn-warn w-full" onClick={() => {
             if (game.labKey !== "free" && game.labKey !== ins.id) game.selectLab(ins.id);
@@ -280,7 +250,11 @@ export function InspectCard({ game }: { game: Game }) {
           return <p key={p}><span className={`chip ${VERDICT_CLASS[v.v]}`}>{VERDICT_LABEL[v.v]}</span> {v.text}</p>;
         })}
         {!on && <p className="text-cyan-200">Est-ce adapté à ce que vous observez ? Activez pour le vérifier.</p>}
-        <button className={`btn w-full ${on ? "" : "btn-primary"}`} onClick={() => game.toggleAction(ins.id)}>{on ? "Retirer l'installation" : "🔨 Mettre en œuvre"}</button>
+        {on && sim.eff(ins.id) < 1 && <p className="text-emerald-300">Mise en service : {Math.round(sim.eff(ins.id) * 100)} %</p>}
+        {!on && game.mode !== "guided" && <Intervention key={ins.id} game={game} action={ins.id} />}
+        {on
+          ? <button className="btn w-full" onClick={() => game.toggleAction(ins.id)}>Retirer l'installation</button>
+          : <button className="btn btn-sm w-full" onClick={() => game.toggleAction(ins.id)}>Activer directement, sans le geste</button>}
       </>
     );
   }

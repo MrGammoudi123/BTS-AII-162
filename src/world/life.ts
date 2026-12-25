@@ -339,6 +339,9 @@ export class Life {
     add("spray", new Emitter({ color: "#ffffff", max: 60, size: 0.14, grow: 1.5, life: 0.9, rate: 40, pos: fall, vel: new THREE.Vector3(0.5, 0.6, 0.2), gravity: 1.2, spread: 0.9, jitter: 0.8, opacity: 0.7 }));
   }
 
+  /** progression du geste « fermer la vanne » (réduit le jet avant validation) */
+  valve = 0;
+
   update(sim: Sim, impacts: Impacts, t: number, dt: number) {
     const f = sim.f;
     const v = this.v;
@@ -475,7 +478,7 @@ export class Life {
     // sources visibles
     this.emitters.wastewater.strength = sim.sourceStrength("wastewater");
     this.emitters.metals.strength = sim.sourceStrength("metals");
-    this.emitters.oil.strength = sim.sourceStrength("oil");
+    this.emitters.oil.strength = sim.sourceStrength("oil") * (1 - this.valve);
     const th = sim.sourceStrength("thermal");
     // le canal coule toujours : seule la chaleur diffère (la vapeur la trahit)
     this.emitters.thermal.strength = 0.25 + 0.75 * th;

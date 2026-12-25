@@ -15,7 +15,10 @@ float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
 const FRAG_COMMON = /* glsl */ `
 uniform sampler2D uData;
 uniform float uTime;
+uniform float uFlow;
 uniform int uLens;
+uniform vec3 uSunDir, uSunCol, uSkyCol, uFogCol;
+uniform float uFogNear, uFogFar, uDetail;
 ${NOISE}
 vec3 heat(float t){
   t = clamp(t,0.,1.);
@@ -27,16 +30,22 @@ vec4 waterColor(vec2 p, float u, float edge){
   vec4 A = texture2D(uData, vec2(u, .25));
   vec4 B = texture2D(uData, vec2(u, .75));
   float org=A.r, met=A.g, oil=A.b, dt=A.a, path=B.r, dox=B.g, waste=B.b, sed=B.a;
-  float t = uTime;
-  float rip = n2(p*vec2(1.0,2.2)+vec2(-t*1.8, t*.2))*.6 + n2(p*vec2(2.6,4.0)+vec2(-t*3.0, -t*.3))*.4;
-  vec3 col = mix(vec3(.04,.42,.62), vec3(.12,.68,.76), smoothstep(.25,1.,edge));
-  col += (rip-.5)*.13;
-  col += vec3(.7,.9,1.)*smoothstep(.73,.86,rip)*.35;
+  // t suit le courant : tout ce qui est transporté avance à la vitesse simulée
+  float t = uFlow;
+  float rip = n2(p*vec2(1.0,2.2)+vec2(-t*1.8, uTime*.2))*.6 + n2(p*vec2(2.6,4.0)+vec2(-t*3.0, -uTime*.3))*.4;
+  // eau profonde au milieu, hauts-fonds turquoise près des berges
+  vec3 col = mix(vec3(.015,.27,.45), vec3(.05,.50,.66), smoothstep(.0,.6,edge));
+  col = mix(col, vec3(.22,.68,.66), smoothstep(.55,1.,edge));
+  col += (rip-.5)*.11;
+  // caustiques
+  float ca = 1.-abs(n2(p*vec2(2.2,3.1)+vec2(-t*1.4, uTime*.25))*2.-1.);
+  col += vec3(.25,.55,.55)*pow(ca,8.)*smoothstep(.45,1.,edge)*.5;
   float alpha = .88;
   if(uLens==0){
     // matière organique : eau brune et trouble, mousse
-    float murk = smoothstep(.02,.55,org);
-    col = mix(col, vec3(.36,.27,.12)+(rip-.5)*.1, murk*.93);
+    float murk = smoothstep(.015,.3,org);
+    col = mix(col, vec3(.40,.26,.08)+(rip-.5)*.16, murk*.95);
+    alpha = mix(alpha,.97,murk);
     float foam = smoothstep(.72,.8, n2(p*3.2+vec2(-t*2.4,0.))) * smoothstep(.12,.7,org);
     col = mix(col, vec3(.88,.84,.68), foam*.85);
     float lowO = smoothstep(.55,.2,dox);
@@ -54,7 +63,7 @@ vec4 waterColor(vec2 p, float u, float edge){
       float ph = n2(p*1.4+vec2(-t*.7,0.))*14. + patchN*9.;
       vec3 irid = .5+.5*cos(ph+vec3(0.,2.1,4.2));
       float thick = smoothstep(.25,.8,cover*patchN*1.4);
-      vec3 oilCol = mix(mix(vec3(.12,.1,.14), irid, .55), vec3(.035,.025,.035), thick);
+      vec3 oilCol = mix(mix(vec3(.12,.1,.14), irid, .36), vec3(.035,.025,.035), thick);
       col = mix(col, oilCol, slick*.95);
       alpha = mix(alpha,.98,slick);
     }
@@ -67,9 +76,38 @@ vec4 waterColor(vec2 p, float u, float edge){
     if(uLens==5) v = oil*1.4;
     if(uLens==6) v = waste*1.4;
     col = heat(v) + (rip-.5)*.16;
+    // lignes de courant : le sens d'écoulement reste lisible sur les vues capteurs
+    float streak = smoothstep(.72,.9, n2(p*vec2(.45,5.)+vec2(-t*1.6,0.)));
+    col += streak*.16;
     alpha = .95;
   }
   return vec4(col, alpha);
+}
+
+// reflet du ciel, éclats du soleil et brume, calculés à partir d'une normale ondulante
+vec3 surface(vec3 col, vec3 w, vec2 p, float slick){
+  float t = uFlow;
+  vec2 q = p*vec2(1.7,3.2);
+  float e = .12;
+  vec2 o1 = vec2(-t*3.1, uTime*.35), o2 = vec2(-t*4.6, -uTime*.5);
+  // appareils modestes : surface plane, sans calcul de vaguelettes
+  vec3 N = vec3(0.,1.,0.);
+  if(uDetail > .5){
+    float h0 = n2(q+o1);
+    float hx = n2(q+vec2(e,0.)+o1), hz = n2(q+vec2(0.,e)+o1);
+    float ripple = n2(q*2.3+o2)-.5;
+    N = normalize(vec3((h0-hx)*1.7 + ripple*.12, 1., (h0-hz)*1.7 + ripple*.1));
+  }
+  vec3 V = normalize(cameraPosition - w);
+  float natural = uLens==0 ? 1. : .25;
+  float fres = pow(1.-max(dot(N,V),0.), 3.);
+  col = mix(col, uSkyCol, clamp(fres*.85 + .04, 0., .6)*natural);
+  float spec = pow(max(dot(reflect(-uSunDir,N), V),0.), 90.);
+  col += uSunCol*spec*(1.1 + slick*1.5)*natural;
+  return col;
+}
+vec3 haze(vec3 col, vec3 w){
+  return mix(col, uFogCol, smoothstep(uFogNear, uFogFar, distance(cameraPosition, w)));
 }
 `;
 
@@ -77,13 +115,22 @@ export class Water {
   group = new THREE.Group();
   private data = new Uint8Array(N * ROWS * 4);
   private tex: THREE.DataTexture;
-  private uniforms: { uData: { value: THREE.Texture }; uTime: { value: number }; uLens: { value: number } };
+  uniforms: {
+    uData: { value: THREE.Texture }; uTime: { value: number }; uFlow: { value: number }; uLens: { value: number };
+    uSunDir: { value: THREE.Vector3 }; uSunCol: { value: THREE.Color }; uSkyCol: { value: THREE.Color };
+    uFogCol: { value: THREE.Color }; uFogNear: { value: number }; uFogFar: { value: number }; uDetail: { value: number };
+  };
 
   constructor() {
     this.tex = new THREE.DataTexture(this.data, N, ROWS, THREE.RGBAFormat);
     this.tex.magFilter = THREE.LinearFilter;
     this.tex.minFilter = THREE.LinearFilter;
-    this.uniforms = { uData: { value: this.tex }, uTime: { value: 0 }, uLens: { value: 0 } };
+    this.uniforms = {
+      uData: { value: this.tex }, uTime: { value: 0 }, uFlow: { value: 0 }, uLens: { value: 0 },
+      uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color("#fff0d6") },
+      uSkyCol: { value: new THREE.Color("#d9f0f4") }, uFogCol: { value: new THREE.Color("#b9d6e2") },
+      uFogNear: { value: 200 }, uFogFar: { value: 500 }, uDetail: { value: 1 },
+    };
     this.group.add(this.river(), this.sea());
   }
 
@@ -127,11 +174,20 @@ export class Water {
         void main(){
           vec2 p = vec2(vUv.x*115., vUv.y*(.8+vUv.x*1.7));
           vec4 c = waterColor(p, vUv.x, abs(vUv.y));
+          float oilHere = texture2D(uData, vec2(vUv.x,.25)).b;
+          vec3 lit = surface(c.rgb, vW, p, clamp(oilHere*2.,0.,1.));
+          // eau trouble : moins de reflets, la couleur du panache reste lisible
+          float turbid = smoothstep(.015,.3, texture2D(uData, vec2(vUv.x,.25)).r);
+          c.rgb = mix(lit, c.rgb, turbid*.55*float(uLens==0));
           // écume de la cascade et berges
           float fall = smoothstep(.038,.05,vUv.x)*(1.-smoothstep(.085,.105,vUv.x));
           float f = n2(vec2(vUv.x*900.-uTime*9., vUv.y*7.));
           c.rgb = mix(c.rgb, vec3(.94,.98,1.), fall*smoothstep(.25,.7,f));
           c.rgb = mix(c.rgb, vec3(.9,.97,.98), smoothstep(.76,.9,abs(vUv.y))*smoothstep(.45,.8,n2(p*4.-uTime))*.4*float(uLens==0));
+          // liseré d'écume animé le long des berges
+          float lap = smoothstep(.84,.96,abs(vUv.y)+ (n2(vec2(vUv.x*300.-uTime*.8, uTime*.4))-.5)*.18);
+          c.rgb = mix(c.rgb, vec3(.93,.97,.95), lap*.3*float(uLens==0));
+          c.rgb = haze(c.rgb, vW);
           c.a *= 1.0 - smoothstep(.955, .998, vUv.x);
           gl_FragColor = c;
         }`,
@@ -171,7 +227,8 @@ export class Water {
           vec3 col = mix(sea, river.rgb, plume*.82);
           float shore = smoothstep(.8,.95, n2(vW.xz*3.+vec2(-t,t*.4))) * (1.-smoothstep(38.,53.,vW.x));
           col = mix(col, vec3(.95), shore*.4);
-          gl_FragColor = vec4(col, .9);
+          col = haze(surface(col, vW, vW.xz*.45, 0.), vW);
+          gl_FragColor = vec4(col, .92);
         }`,
     });
     const mesh = new THREE.Mesh(g, mat);
@@ -179,7 +236,7 @@ export class Water {
     return mesh;
   }
 
-  update(sim: Sim, time: number, lens: Lens) {
+  update(sim: Sim, time: number, lens: Lens, flowTime: number) {
     const f = sim.f, d = this.data;
     const q = (v: number) => Math.max(0, Math.min(255, v * 255));
     for (let i = 0; i < N; i++) {
@@ -195,6 +252,7 @@ export class Water {
     }
     this.tex.needsUpdate = true;
     this.uniforms.uTime.value = time;
+    this.uniforms.uFlow.value = flowTime;
     this.uniforms.uLens.value = LENS_INDEX[lens];
   }
 }
