@@ -188,9 +188,10 @@ function Help() {
         <li>Boutons de zones : transitions de caméra. Cliquez les pastilles dans la vallée pour inspecter, prélever ou construire.</li>
         <li>Clavier : Espace = pause · ← → = étapes de la visite guidée · Échap = fermer.</li>
       </ul>
-      <h3 className={h3}>Présenter en 4 minutes</h3>
+      <h3 className={h3}>Présenter en 3 minutes</h3>
       <ol className="list-decimal pl-5">
-        <li>Lancer « Visite guidée » et avancer avec la flèche → (ou cocher la lecture auto).</li>
+        <li>Lancer « Visite guidée » : le documentaire narré enchaîne les 12 chapitres (≈ 3 min 10). Espace = pause, ← → = chapitre.</li>
+        <li>Bouton 🔊 : volume de la voix, de l'ambiance, sous-titres et sourdine.</li>
         <li>Insister sur deux contrastes : eau claire mais toxique (métaux) ; chaleur invisible mais réversible.</li>
         <li>Finir par le comparateur, puis proposer au professeur de choisir une solution « inadaptée » dans le labo.</li>
       </ol>
@@ -202,7 +203,7 @@ function Help() {
           <li key={r.title}><a className="font-semibold text-cyan-200 underline" href={r.url} target="_blank" rel="noreferrer">{r.title}</a><span className="block text-xs text-slate-400">{r.detail}</span></li>
         ))}
       </ul>
-      <p className="text-xs text-slate-400">Tous les modèles 3D, textures et icônes sont générés par le code (aucun asset tiers ; les émojis sont ceux du système). Bibliothèques : Three.js, React, fflate (licences MIT).</p>
+      <p className="text-xs text-slate-400">Tous les modèles 3D, textures et icônes sont générés par le code (aucun asset tiers ; les émojis sont ceux du système). Sons d'ambiance et effets : synthèse originale. Voix : enregistrement fourni par le porteur du projet (Google AI Studio). Bibliothèques : Three.js, React, fflate (licences MIT).</p>
       <button className="btn btn-primary" onClick={downloadProject}>⬇ Télécharger le projet complet (ZIP)</button>
     </>
   );

@@ -21,7 +21,9 @@
 | 11 | Déchets et microplastiques | Fermer le robinet avant d'éponger. |
 | 12 | Comparateur | Cinq problèmes, cinq réponses : prévenir d'abord. |
 
-La case **Lecture auto** enchaîne les étapes (environ 4 min 20). Pour une présentation de 3 minutes, sauter les étapes 4 et 11.
+La visite est un documentaire narré : les chapitres s'enchaînent automatiquement (environ 3 min 10). Décocher **Enchaîner les chapitres** pour commenter entre deux, ou mettre en **pause** (Espace). En salle, régler le son avec 🔊 et laisser les sous-titres activés. Pour écourter, sauter les chapitres 4 et 11.
+
+**Gestes de terrain** (enquête et labo) : maintenir pour prélever ou construire, tourner la vanne de la cuve, tirer le barrage flottant, glisser pour ramasser ou draguer. Un bouton « sans le geste » reste disponible.
 
 ## Pour les questions (au choix)
 - **Enquête** : le professeur choisit les indices. Prélever A puis B, cliquer « Voir les suspects », diagnostiquer, réparer, lire le rapport.

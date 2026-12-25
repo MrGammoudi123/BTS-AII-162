@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Game } from "./game/Game";
 import { INTRO_CAPTIONS } from "./game/guide";
 import { World, ZONES } from "./world/World";
 import { LENSES } from "./sim/content";
 import { Dashboard } from "./ui/Dashboard";
-import { GuidedPanel, InspectCard, InvestigatePanel, LabPanel } from "./ui/Panels";
+import { InspectCard, InvestigatePanel, LabPanel } from "./ui/Panels";
+import { AudioMixer, Caption, Cinematics, GuidedPanel } from "./ui/Narration";
+import { audio } from "./audio/engine";
+import narrationUrl from "../assets/narration/RiverLab_Narration_AI_Studio.mp3";
 import { Modals } from "./ui/Modals";
 import { downloadProject } from "./export";
 
@@ -19,7 +22,9 @@ function useViewport() {
   return v;
 }
 
-const gameInstance = new Game();
+const gameInstance = new Game(narrationUrl);
+// accès de diagnostic pour les tests automatisés : uniquement avec ?debug
+if (location.search.includes("debug")) Object.assign(window, { __riverlab: gameInstance, __riverlabAudio: audio });
 
 export default function App() {
   const game = gameInstance;
@@ -29,7 +34,36 @@ export default function App() {
   const [sheet, setSheet] = useState<"mission" | "data" | "none">("mission");
   const [showData, setShowData] = useState(true);
   const { w, h } = useViewport();
-  const mobile = w < 900;
+  // hauteur réelle de la barre de commandes (elle passe sur deux lignes sur petit écran)
+  const [ctrlH, setCtrlH] = useState(50);
+  const controlsRef = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const ro = new ResizeObserver(() => setCtrlH(el.offsetHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  // téléphone tenu à l'horizontale : panneau latéral plutôt que feuille en bas
+  const landscape = h < 500 && w > h && w >= 600;
+  const mobile = w < 900 && !landscape;
+  useEffect(() => { if (landscape) setShowData(false); }, [landscape]);
+
+  useEffect(() => {
+    // l'audio ne peut démarrer qu'après un geste de l'utilisateur
+    const unlock = () => { audio.unlock(); void game.narrator.load(); };
+    const visibility = () => {
+      if (!audio.ctx) return;
+      if (document.hidden) void audio.ctx.suspend();
+      else void audio.ctx.resume();
+    };
+    window.addEventListener("pointerdown", unlock, true);
+    window.addEventListener("keydown", unlock, true);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      window.removeEventListener("pointerdown", unlock, true);
+      window.removeEventListener("keydown", unlock, true);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [game]);
 
   useEffect(() => {
     if (!stage.current) return;
@@ -47,13 +81,13 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest("input,select,textarea")) return;
+      if ((e.target as HTMLElement).closest("input,select,textarea,[role=slider],.hold")) return;
       if (e.key === "Escape") {
         if (game.introCaption !== null) game.skipIntro();
         else { game.modal = null; game.inspect = null; game.emit(); }
       }
       if (game.mode === "welcome" || game.modal) return;
-      if (e.code === "Space" && !(e.target as HTMLElement).closest("button")) { e.preventDefault(); game.paused = !game.paused; game.emit(); }
+      if (e.code === "Space" && !(e.target as HTMLElement).closest("button")) { e.preventDefault(); game.togglePause(); }
       if (game.mode === "guided" && e.key === "ArrowRight") game.goStep(game.guideStep + 1);
       if (game.mode === "guided" && e.key === "ArrowLeft") game.goStep(game.guideStep - 1);
     };
@@ -64,13 +98,16 @@ export default function App() {
   const playing = game.mode !== "welcome" && game.introCaption === null;
   const sheetH = sheet === "none" ? 44 : Math.round(h * 0.42);
 
+  const carded = !!game.inspect && game.inspect.kind !== "alert";
+
   useEffect(() => {
     game.world?.setInsets(
       !playing ? { left: game.introCaption === null && !mobile ? 420 : 0, right: 0, top: 0, bottom: game.introCaption === null && mobile ? Math.round(h * 0.5) : 0 }
-        : mobile ? { left: 0, right: 0, top: 90, bottom: sheetH + 90 }
-          : { left: 332, right: showData ? 342 : 0, top: 96, bottom: 70 },
+        // une fiche ouverte : la scène se recentre dans l'espace qu'elle laisse libre
+        : mobile ? { left: 0, right: 0, top: carded ? Math.round(h * 0.5) : 90, bottom: sheetH + 90 }
+          : { left: 332, right: showData ? 342 : landscape && carded ? 310 : 0, top: 96, bottom: landscape ? 60 : carded ? Math.round(h * 0.48) : 70 },
     );
-  }, [game, playing, mobile, sheetH, showData, game.world, game.introCaption === null]);
+  }, [game, playing, mobile, landscape, sheetH, showData, carded, game.world, game.introCaption === null]);
 
   // sur mobile, ouvrir une fiche replie le panneau pour laisser voir la scène
   useEffect(() => {
@@ -88,6 +125,10 @@ export default function App() {
   return (
     <main className="app">
       <div ref={stage} className="stage" />
+      <div className="vignette" aria-hidden />
+      {playing && <Cinematics game={game} left={mobile ? 0 : 332} right={mobile || !showData ? 0 : 342} top={96} />}
+      {playing && (!mobile || sheet === "none") && <Caption game={game} bottom={(mobile ? sheetH + 6 : 10) + ctrlH + 8} left={mobile ? 8 : 340} right={mobile || !showData ? 8 : 350} />}
+      {!playing && <AudioMixer floating />}
       {error && <div className="absolute inset-x-4 top-20 z-50 rounded-xl bg-rose-900 p-4 text-white">{error}</div>}
 
       {playing && (
@@ -105,9 +146,10 @@ export default function App() {
             ))}
           </nav>
           <div className="flex gap-1">
-            <button className="btn btn-sm" onClick={() => openModal("compare")} title="Comparer les scénarios">⚖️<span className="hidden lg:inline"> Comparer</span></button>
-            <button className="btn btn-sm" onClick={() => openModal("report")} title="Rapport">📄<span className="hidden lg:inline"> Rapport</span></button>
-            <button className="btn btn-sm" onClick={() => openModal("help")} title="Aide et références">❔<span className="hidden lg:inline"> Aide</span></button>
+            <AudioMixer />
+            <button className="btn btn-sm" onClick={() => openModal("compare")} title="Comparer les scénarios" aria-label="Comparer">⚖️<span className="hidden lg:inline"> Comparer</span></button>
+            <button className="btn btn-sm" onClick={() => openModal("report")} title="Rapport" aria-label="Rapport">📄<span className="hidden lg:inline"> Rapport</span></button>
+            <button className="btn btn-sm" onClick={() => openModal("help")} title="Aide et références" aria-label="Aide">❔<span className="hidden lg:inline"> Aide</span></button>
           </div>
         </header>
       )}
@@ -123,9 +165,9 @@ export default function App() {
       )}
 
       {playing && (
-        <div className="controls" style={mobile ? { bottom: sheetH + 6, left: 6, right: 6 } : { left: 332, right: showData ? 342 : 12, bottom: 10 }}>
+        <div ref={controlsRef} className="controls" style={mobile ? { bottom: sheetH + 6, left: 6, right: 6 } : { left: 332, right: showData ? 342 : 12, bottom: 10 }}>
           <div className="pill">
-            <button className="btn btn-sm btn-primary w-9" aria-label={game.paused ? "Reprendre" : "Pause"} onClick={() => { game.paused = !game.paused; game.emit(); }}>
+            <button className="btn btn-sm btn-primary w-9" aria-label={game.paused ? "Reprendre" : "Pause"} onClick={() => game.togglePause()}>
               {game.paused ? "▶" : "❚❚"}
             </button>
             <select className="select !w-auto" aria-label="Vitesse" value={game.speed} onChange={(e) => { game.speed = Number(e.target.value); game.emit(); }}>
@@ -204,7 +246,7 @@ export default function App() {
             </div></div>
             <p className="text-sm leading-relaxed text-slate-200">Une vallée vivante, cinq pollutions industrielles. Observez-les se propager, enquêtez, choisissez les bons remèdes… et découvrez ce qui ne se répare pas.</p>
             <div className="grid gap-2">
-              <button className="btn btn-primary btn-lg" onClick={() => game.startGuided()}>🎓 Visite guidée <small>présentation de 4 min</small></button>
+              <button className="btn btn-primary btn-lg" onClick={() => game.startGuided()}>🎓 Visite guidée <small>documentaire narré, 3 min</small></button>
               <button className="btn btn-lg" onClick={() => game.startInvestigation()}>🔎 Mener l'enquête <small>cause mystère</small></button>
               <button className="btn btn-lg" onClick={() => game.startLab()}>🧪 Laboratoire libre <small>expérimenter</small></button>
             </div>

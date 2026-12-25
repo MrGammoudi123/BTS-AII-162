@@ -81,19 +81,32 @@ export function buildFacilities(): Record<ActionId, Facility> {
     b.box(0.35, 0.8, 0.35, "#d0453a", 1.45, 0, 0);
   });
 
-  // barrage flottant en chevron
+  // barrage flottant en chevron, déployé bouée après bouée d'une rive à l'autre
   const bs = POS.booms + 0.004;
   const booms = make(bs, 0, (b) => {
-    const w = halfWidth(bs) + 0.15;
-    const n = 20;
-    for (let i = 0; i <= n; i++) {
-      const z = -w + (i / n) * 2 * w;
-      const x = 0.5 - Math.abs(z / w) * 0.9;
-      b.ball(0.17, i % 3 ? "#ff7a1a" : "#ffd23f", x, level(bs) - at(bs, 0).y + 0.08, z);
-    }
     b.box(0.8, 0.35, 0.55, "#f0b429", 0.95, 0.02, 0);
     b.box(0.3, 0.3, 0.3, "#333", 0.95, 0.35, 0);
   }, 1.4);
+  const buoys: THREE.Mesh[] = [];
+  {
+    const w = halfWidth(bs) + 0.15, n = 24, y = level(bs) - at(bs, 0).y + 0.1;
+    const holder = new THREE.Group();
+    holder.rotation.y = heading(bs);
+    const geo = new THREE.SphereGeometry(0.17, 10, 8);
+    const mats = [new THREE.MeshStandardMaterial({ color: "#ff7a1a" }), new THREE.MeshStandardMaterial({ color: "#ffd23f" })];
+    for (let i = 0; i <= n; i++) {
+      const z = -w + (i / n) * 2 * w;
+      const m = new THREE.Mesh(geo, mats[i % 3 ? 0 : 1]);
+      m.position.set(0.5 - Math.abs(z / w) * 0.9, y, z);
+      holder.add(m);
+      buoys.push(m);
+    }
+    booms.group.add(holder);
+    booms.animate = (t, k) => buoys.forEach((m, i) => {
+      m.visible = i <= k * n;
+      m.position.y = y + Math.sin(t * 3 + i * 0.6) * 0.04;
+    });
+  }
 
   const wetS = 0.456;
   const wetland = make(wetS, bankOff(wetS, 2.4, -1), (b) => {

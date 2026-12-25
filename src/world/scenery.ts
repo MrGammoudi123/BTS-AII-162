@@ -16,6 +16,7 @@ export function buildScenery() {
   coast(b, r);
   stations(b);
   roads(b);
+  riverbanks(b, rng(555));
   return b.mesh();
 }
 
@@ -124,6 +125,8 @@ function industry(b: Builder, r: () => number) {
     b.group(at(s, 12.9 + r() * 0.4), heading(s), () => b.box(0.9, 0.42, 0.45, cols[i % 4]));
   }
 
+  details(b, r);
+
   // ── Exutoires ──
   const W = (s: number) => halfWidth(s);
   // canal de refroidissement
@@ -159,6 +162,70 @@ function industry(b: Builder, r: () => number) {
     b.cone(0.93, 0.3, "#a9a498", p.x, p.y + 1.6, p.z, 16);
     b.cyl(0.92, 0.92, 0.18, "#3c3c54", p.x, p.y + 0.55, p.z, 16);
     b.pipe(new THREE.Vector3(p.x, p.y + 0.3, p.z), new THREE.Vector3(p.x, p.y + 0.3, p.z).lerp(at(0.366, 6.4).add(new THREE.Vector3(0, 0.3, 0)), 1), 0.08, "#6b6f73");
+  }
+}
+
+/** détails d'usine : voie de service, quais, échelles, passerelles, palettes, lampadaires, ouvriers */
+function details(b: Builder, r: () => number) {
+  // voie de service
+  for (let s = 0.258; s < 0.414; s += 0.006) {
+    b.group(at(s, 14.8), heading(s), () => {
+      b.box(0.85, 0.06, 1.5, "#5c5f62", 0, 0.0, 0);
+      b.box(0.35, 0.02, 0.06, "#f4e7a1", 0, 0.06, 0);
+    });
+  }
+  // bâtiment administratif vitré
+  b.group(at(0.405, 7.2), heading(0.405), () => {
+    b.box(1.9, 1.7, 1.2, "#dfe6ea");
+    b.box(2.0, 0.1, 1.3, "#4b5a66", 0, 1.7, 0);
+    for (let y = 0.25; y < 1.5; y += 0.45) for (let x = -0.7; x <= 0.71; x += 0.35) b.box(0.24, 0.26, 0.03, "#3d7ea6", x, y, 0.61);
+    b.box(0.3, 0.3, 0.3, "#8d9399", 0.5, 1.8, 0);
+  });
+  // cuves verticales avec échelles et passerelle
+  for (const [k, s] of [0.296, 0.303, 0.31].entries()) {
+    const p = at(s, 9.9);
+    b.cyl(0.38, 0.38, 2.2 + k * 0.15, "#cdd5da", p.x, p.y, p.z, 12);
+    b.ball(0.38, "#b7c0c7", p.x, p.y + 2.2 + k * 0.15, p.z);
+    for (let y = 0.2; y < 2.1; y += 0.22) b.box(0.22, 0.03, 0.03, "#5a5f66", p.x, p.y + y, p.z + 0.42);
+    b.cyl(0.41, 0.41, 0.08, "#3f7f95", p.x, p.y + 1.4, p.z, 12);
+  }
+  b.pipe(at(0.296, 9.9).add(new THREE.Vector3(0, 2.3, 0)), at(0.31, 9.9).add(new THREE.Vector3(0, 2.3, 0)), 0.05, "#e0a526");
+  // quais de chargement, palettes et fûts
+  for (let i = 0; i < 26; i++) {
+    const s = 0.265 + r() * 0.14;
+    const off = 12 + r() * 0.3;
+    const p = at(s, off);
+    if (i % 3) {
+      b.box(0.35, 0.07, 0.35, "#a9774a", p.x, p.y, p.z);
+      b.box(0.3, 0.25 + r() * 0.2, 0.3, "#c9a26b", p.x, p.y + 0.07, p.z);
+    } else for (let k = 0; k < 3; k++) b.cyl(0.11, 0.11, 0.32, ["#2f6f9f", "#d9462f", "#3f8f5a"][(i + k) % 3], p.x + k * 0.24, p.y, p.z + (k % 2) * 0.12, 8);
+  }
+  // lampadaires le long de la voie
+  for (let s = 0.262; s < 0.415; s += 0.022) {
+    const p = at(s, 13.95);
+    b.cyl(0.035, 0.05, 1.5, "#4a4f55", p.x, p.y, p.z, 5);
+    b.box(0.22, 0.09, 0.14, "#ffe9a8", p.x, p.y + 1.48, p.z);
+  }
+  // personnel en gilet
+  for (const [s, off] of [[0.3, 5.2], [0.306, 5.4], [0.343, 4.8], [0.376, 4.7], [0.27, 5.0], [0.4, 8.6]] as const) {
+    const p = at(s, off);
+    b.cyl(0.08, 0.1, 0.32, "#ff8c1a", p.x, p.y, p.z, 6);
+    b.ball(0.09, "#f1c7a0", p.x, p.y + 0.41, p.z);
+    b.ball(0.095, "#ffd23f", p.x, p.y + 0.46, p.z);
+  }
+}
+
+/** herbes, fleurs et rochers qui habillent les berges */
+function riverbanks(b: Builder, r: () => number) {
+  for (let i = 0; i < 1100; i++) {
+    const s = 0.09 + r() * 0.85;
+    if (s > 0.47 && s < 0.58) continue;
+    const off = (r() < 0.5 ? -1 : 1) * (halfWidth(s) + 0.55 + r() * r() * 3.5);
+    const p = at(s, off);
+    if (p.x > coastX(p.z) - 5) continue;
+    if (i % 9 === 0) b.ball(0.08 + r() * 0.14, "#9a978d", p.x, p.y, p.z);
+    else if (i % 4 === 0) b.ball(0.06, ["#ffd23f", "#ffffff", "#e879a6", "#9b8cf0"][i % 3 + (r() < 0.3 ? 1 : 0)], p.x, p.y + 0.09, p.z);
+    else b.cone(0.07, 0.22 + r() * 0.2, r() < 0.5 ? "#5f9e3f" : "#86b84c", p.x, p.y - 0.03, p.z, 3);
   }
 }
 
@@ -258,8 +325,17 @@ function marsh(b: Builder, r: () => number) {
     const off = (r() < 0.5 ? -1 : 1) * (halfWidth(s) + 1.2 + r() * 4);
     const p = at(s, off);
     const k = 0.6 + r() * 1.1;
-    b.cyl(k, k * 1.05, 0.07, "#4f8f8a", p.x, p.y, p.z, 11);
-    if (r() < 0.6) b.cyl(0.18, 0.18, 0.04, "#6fae52", p.x + k * 0.4, p.y + 0.07, p.z, 7);
+    // mare irrégulière : contour boueux, eau sombre, joncs sur la rive
+    for (let j = 0; j < 4; j++) {
+      const dx = (r() - 0.5) * k * 1.1, dz = (r() - 0.5) * k * 0.8, q = k * (0.45 + r() * 0.3);
+      b.cyl(q * 1.16, q * 1.2, 0.04, "#6f7a48", p.x + dx, p.y, p.z + dz, 9);
+      b.cyl(q, q, 0.05, j % 2 ? "#2f6a68" : "#356f66", p.x + dx, p.y + 0.012 + j * 0.001, p.z + dz, 9);
+    }
+    for (let j = 0; j < 12; j++) {
+      const a = r() * Math.PI * 2;
+      b.cone(0.05, 0.35 + r() * 0.35, j % 3 ? "#6f9a3c" : "#a8a24e", p.x + Math.cos(a) * k * 0.95, p.y, p.z + Math.sin(a) * k * 0.75, 3);
+    }
+    if (r() < 0.6) b.cyl(0.18, 0.18, 0.04, "#6fae52", p.x + k * 0.3, p.y + 0.05, p.z, 7);
   }
   // passerelle et observatoire
   for (let i = 0; i < 16; i++) {

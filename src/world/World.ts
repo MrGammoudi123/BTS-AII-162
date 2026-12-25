@@ -7,9 +7,14 @@ import { Life } from "./life";
 import { buildFacilities, type Facility } from "./facilities";
 import { POS, POLLUTIONS, type ActionId, type Sim, type Impacts } from "../sim/model";
 import type { Lens } from "../sim/content";
+import type { ViewId, FollowId, MoodId } from "./views";
+import { Effects, Tracers, MOODS, blendMood, cloneMood, skyDome, type Mood } from "./effects";
+import { Ecosystem } from "./ecosystem";
+import { cellOf, N } from "../sim/model";
+import { nearest } from "./terrain";
+import { sfx } from "../audio/sound";
 
-export type ViewId = "overview" | "mountain" | "industry" | "city" | "farm" | "marsh" | "coast"
-  | "src:wastewater" | "src:metals" | "src:waste" | "src:oil" | "src:thermal" | "st:A" | "st:B" | "st:C";
+export type { ViewId };
 
 export type Hotspot = { id: string; label: string; icon: string; tone: "alert" | "info" | "build" | "done" | "zone"; title?: string };
 
@@ -49,6 +54,21 @@ const VIEWS: Record<ViewId, CamView> = {
   "st:A": view(POS.stationA, 17, 0.2, 0.85, -1),
   "st:B": view(POS.stationB, 17, 0.1, 0.85, -1),
   "st:C": view(POS.stationC, 20, -0.2, 0.82, -1),
+  bridge: view(0.548, 15, -0.75, 1.05, 0),
+  intake: view(0.505, 14, 0.35, 0.95, -1.5),
+  beach: { target: new THREE.Vector3(45, 0.6, 14), dist: 24, az: -0.95, polar: 1.0 },
+  "works:step": view(0.29, 17, 0.35, 0.82, 2.6),
+  "works:physchem": view(0.335, 14, -0.25, 0.85, 2.8),
+  "works:wetland": view(0.456, 16, 0.3, 0.78, -2.4),
+  "works:retention": view(0.4, 15, 0.2, 0.8, -2.6),
+  "works:tank": view(POS.oil, 15, 0.3, 0.8, 2),
+  "works:booms": view(POS.booms, 15, -0.55, 0.72, 0),
+  "works:wastemgmt": view(POS.waste, 14, -0.3, 0.85, 2),
+  "works:cleanup": view(0.775, 19, -0.2, 0.8, 0),
+  "works:tower": view(0.27, 26, 0.45, 0.95, 3),
+  "works:dredge": view(0.6, 17, 0.35, 0.82, 0),
+  "works:aeration": view(0.52, 14, 0.2, 0.85, 0),
+  "works:riparian": view(0.62, 34, 0.2, 0.75, 0),
 };
 
 export class World {
@@ -57,6 +77,24 @@ export class World {
   private camera = new THREE.PerspectiveCamera(30, 1, 1, 900);
   private controls: OrbitControls;
   private water = new Water();
+  private effects: Effects;
+  private tracers: Tracers;
+  private eco: Ecosystem;
+  private pointScale = { value: 800 };
+  private hemi = new THREE.HemisphereLight("#dcefff", "#77653f", 1.25);
+  private sun = new THREE.DirectionalLight("#fff0d6", 2.3);
+  private mood: Mood = cloneMood(MOODS.day);
+  private moodTarget: Mood = MOODS.day;
+  private sky: THREE.Mesh;
+  private fog = new THREE.Fog("#b9d6e2", 150, 500);
+  private runSpeed = 0;
+  private flowTime = 0;
+  private following: FollowId | null = null;
+  private drift = 0;
+  private preview: { action: ActionId; k: number } | null = null;
+  private deploy = new Map<ActionId, number>();
+  private lastSim: Sim | null = null;
+  private calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
   private life: Life;
   private facilities: Record<ActionId, Facility>;
   private overlay: HTMLDivElement;
@@ -99,8 +137,8 @@ export class World {
     this.overlay.className = "hotspot-layer";
     container.appendChild(this.overlay);
 
-    this.scene.add(new THREE.HemisphereLight("#dcefff", "#77653f", 1.25));
-    const sun = new THREE.DirectionalLight("#fff0d6", 2.3);
+    const sun = this.sun;
+    this.scene.add(this.hemi);
     sun.position.set(-30, 60, 40);
     sun.castShadow = true;
     sun.shadow.mapSize.setScalar(small ? 1024 : 2048);
@@ -109,12 +147,20 @@ export class World {
     sun.shadow.bias = -0.0006;
     sun.shadow.normalBias = 0.05;
     this.scene.add(sun);
+    this.scene.fog = this.fog;
+    this.sky = skyDome(this.mood);
+    this.scene.add(this.sky);
 
     this.facilities = buildFacilities();
     this.scene.add(buildTerrain(), buildScenery(), this.water.group);
     // créé après le décor : les fumées ont besoin de la position des cheminées
     this.life = new Life();
     this.scene.add(this.life.group);
+    this.eco = new Ecosystem();
+    this.tracers = new Tracers(this.pointScale, small);
+    this.effects = new Effects(this.pointScale);
+    this.effects.onSplash = () => sfx("drop");
+    this.scene.add(this.eco.group, this.tracers.points, this.effects.group);
     for (const f of Object.values(this.facilities)) {
       f.group.visible = false;
       this.scene.add(f.group);
@@ -129,7 +175,7 @@ export class World {
     this.controls.maxPolarAngle = 1.32;
     this.controls.screenSpacePanning = false;
     this.controls.zoomToCursor = false;
-    this.controls.addEventListener("start", () => (this.tween = null));
+    this.controls.addEventListener("start", () => { this.tween = null; this.following = null; this.drift = 0; });
 
     let down: { x: number; y: number } | null = null;
     this.renderer.domElement.addEventListener("pointerdown", (e) => (down = { x: e.clientX, y: e.clientY }));
@@ -157,7 +203,74 @@ export class World {
   setInsets(i: { left: number; right: number; top: number; bottom: number }) {
     const changed = (Object.keys(i) as (keyof typeof i)[]).some((k) => Math.abs(i[k] - this.insets[k]) > 30);
     this.insets = i;
-    if (changed && !this.intro) this.flyTo(this.current, 0.8);
+    if (changed && !this.intro && !this.following) this.flyTo(this.current, 0.8);
+  }
+
+  /* ───────── commandes venant du jeu ───────── */
+  setMood(id: MoodId) { this.moodTarget = MOODS[id]; }
+  setRunning(speed: number) { this.runSpeed = speed; }
+  setAlarms(on: boolean) { this.eco.alarms = on; }
+  setPreview(p: { action: ActionId; k: number } | null) { this.preview = p; }
+  follow(id: FollowId) { this.following = id; this.tween = null; this.drift = 0; }
+
+  installed(a: ActionId) {
+    this.deploy.set(a, 0);
+    const p = this.facilities[a].group.position;
+    if (a === "booms") return;
+    this.effects.burst(p.clone().add(new THREE.Vector3(0, 0.5, 0)), "#d9c9a8", 30, { speed: 3, up: 1.2, size: 0.8, grav: 1, alpha: 0.7, spread: 2 });
+  }
+
+  celebrate(a: ActionId) {
+    if (a === "riparian") return;
+    this.effects.celebrate(this.facilities[a].anchor.clone());
+  }
+
+  sampleAt(st: "A" | "B" | "C") {
+    const s = st === "A" ? POS.stationA : st === "B" ? POS.stationB : POS.stationC;
+    const top = at(s, -(halfWidth(s) + 0.2)).add(new THREE.Vector3(0, 2.6, 0));
+    const water = at(s, -(halfWidth(s) * 0.45));
+    water.y += 0.2;
+    const color = new THREE.Color("#59c6dd");
+    const f = this.lastSim?.f;
+    if (f) {
+      const c = cellOf(s);
+      color.lerp(new THREE.Color("#6b4a1d"), Math.min(1, (f.bod[c] - 1.5) / 14));
+      color.lerp(new THREE.Color("#140d16"), Math.min(1, f.oil[c] / 30));
+      color.lerp(new THREE.Color("#8fd0b0"), Math.min(0.5, f.metal[c] / 200));
+    }
+    this.effects.sample(top, water, color);
+  }
+
+  /** ce que « entend » la caméra */
+  listening() {
+    const t = this.controls.target;
+    const dist = this.camera.position.distanceTo(t);
+    const close = THREE.MathUtils.clamp((120 - dist) / 95, 0, 1);
+    const { s, d } = nearest(t.x, t.z);
+    const near = (a: number, r: number) => Math.max(0, 1 - Math.abs(s - a) / r) * Math.max(0, 1 - d / 22) * (0.25 + 0.75 * close);
+    return {
+      close,
+      source: near(0.06, 0.18),
+      industry: near(0.33, 0.16),
+      city: near(0.53, 0.11),
+      coast: Math.max(THREE.MathUtils.clamp((t.x - 22) / 22, 0, 1) * (0.3 + 0.7 * close), 0.06),
+    };
+  }
+
+  /** position (0..1) du phénomène suivi, calculée sur les champs simulés */
+  private followS(id: FollowId, sim: Sim) {
+    const f = sim.f;
+    if (id === "doxmin") {
+      let best = 0;
+      for (let i = Math.floor(N * 0.3); i < N * 0.95; i++) if (!best || f.dox[i] < f.dox[best]) best = i;
+      return (best + 0.5) / N;
+    }
+    let front = id === "bod" ? POS.wastewater : id === "oil" ? POS.oil : POS.waste;
+    for (let i = cellOf(front); i < N; i++) {
+      const on = id === "bod" ? f.bod[i] > 4 : id === "oil" ? f.oil[i] > 3 : f.wasteF[i] > 2;
+      if (on) front = (i + 0.5) / N;
+    }
+    return Math.min(0.94, front);
   }
 
   private fit(v: CamView): CamView {
@@ -190,8 +303,10 @@ export class World {
     return { target: this.controls.target.clone(), dist: s.radius, az: s.theta, polar: s.phi };
   }
 
-  flyTo(id: ViewId, dur = 1.6) {
+  flyTo(id: ViewId, dur = 1.9) {
     this.current = id;
+    this.following = null;
+    this.drift = 0;
     this.tween = { from: this.state(), to: this.fit(VIEWS[id]), t: 0, dur };
   }
 
@@ -317,6 +432,34 @@ export class World {
     }
   }
 
+  cinematic = false;
+
+  private updateMood(dt: number) {
+    blendMood(this.mood, this.moodTarget, 1 - Math.exp(-dt * 1.4));
+    const m = this.mood;
+    this.sun.color.copy(m.sun);
+    this.sun.intensity = m.sunI;
+    this.sun.position.copy(m.sunDir).multiplyScalar(80);
+    this.hemi.color.copy(m.sky);
+    this.hemi.groundColor.copy(m.ground);
+    this.hemi.intensity = m.hemiI;
+    this.renderer.toneMappingExposure = m.exposure;
+    this.sky.position.copy(this.camera.position);
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    this.fog.color.copy(m.fog);
+    this.fog.near = dist * 1.05;
+    this.fog.far = dist * 3.4 + 40;
+    const u = this.water.uniforms;
+    u.uSunDir.value.copy(m.sunDir);
+    u.uSunCol.value.copy(m.sun);
+    u.uSkyCol.value.copy(m.horizon);
+    u.uFogCol.value.copy(m.fog);
+    u.uFogNear.value = this.fog.near;
+    u.uFogFar.value = this.fog.far;
+    this.effects.mistAmount = m.mist;
+    this.pointScale.value = (this.height * this.renderer.getPixelRatio()) / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+  }
+
   private loop = (now: number) => {
     this.raf = requestAnimationFrame(this.loop);
     const raw = (now - this.last) / 1000;
@@ -325,6 +468,7 @@ export class World {
     this.last = now;
     this.time += dt;
     const { sim, impacts, lens } = this.tick(dt);
+    this.lastSim = sim;
 
     if (this.intro) this.introFrame(camDt);
     if (this.tween) {
@@ -334,13 +478,34 @@ export class World {
       const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
       let da = tw.to.az - tw.from.az;
       da = Math.atan2(Math.sin(da), Math.cos(da));
+      // long trajet : la caméra prend de la hauteur avant de redescendre
+      const travel = tw.from.target.distanceTo(tw.to.target);
+      const arc = this.calm ? 0 : Math.sin(Math.PI * e) * Math.min(16, travel * 0.3);
       this.apply({
         target: tw.from.target.clone().lerp(tw.to.target, e),
-        dist: THREE.MathUtils.lerp(tw.from.dist, tw.to.dist, e),
+        dist: THREE.MathUtils.lerp(tw.from.dist, tw.to.dist, e) + arc,
         az: tw.from.az + da * e,
         polar: THREE.MathUtils.lerp(tw.from.polar, tw.to.polar, e),
       });
-      if (k >= 1) this.tween = null;
+      if (k >= 1) { this.tween = null; this.drift = this.cinematic ? 0.001 : 0; }
+    } else if (this.following) {
+      const s = this.followS(this.following, sim);
+      const goal = at(s, 0);
+      const cur = this.state();
+      const k = 1 - Math.exp(-camDt * 1.8);
+      const fitted = this.fit({ target: goal, dist: 30, az: 0.12, polar: 0.8 });
+      cur.target.lerp(goal, k);
+      cur.dist += (fitted.dist - cur.dist) * k;
+      cur.az += (fitted.az - cur.az) * k;
+      cur.polar += (fitted.polar - cur.polar) * k;
+      this.apply(cur);
+    } else if (this.drift > 0 && this.cinematic && !this.calm && this.runSpeed > 0) {
+      // léger travelling pendant le commentaire
+      this.drift += camDt;
+      const cur = this.state();
+      cur.az += 0.022 * camDt;
+      if (this.drift < 12) cur.dist *= 1 - 0.006 * camDt;
+      this.apply(cur);
     }
     this.controls.update();
     this.controls.target.x = THREE.MathUtils.clamp(this.controls.target.x, -55, 55);
@@ -353,17 +518,36 @@ export class World {
     const ox = (ci.right - ci.left) / 2, oy = (ci.bottom - ci.top) / 2;
     this.camera.setViewOffset(this.width, this.height, ox, oy, this.width, this.height);
 
-    this.water.update(sim, this.time, lens);
+    // le courant : proportionnel au débit et au temps simulé (arrêté en pause)
+    const flow = this.runSpeed > 0 ? THREE.MathUtils.clamp(0.011 + this.runSpeed * 0.022, 0, 0.055) * sim.flow : 0;
+    this.flowTime += dt * flow * 34;
+    this.updateMood(dt);
+    this.water.update(sim, this.time, lens, this.flowTime);
+    this.tracers.update(sim, lens, this.time, dt, flow);
+    this.life.valve = this.preview?.action === "tank" ? this.preview.k : 0;
     this.life.update(sim, impacts, this.time, dt);
+    this.eco.update(sim, impacts, this.time, dt);
     for (const [id, f] of Object.entries(this.facilities) as [ActionId, Facility][]) {
       const on = sim.actions[id] !== undefined;
-      f.group.visible = on;
-      if (on) {
-        const e = sim.eff(id);
-        if (id !== "riparian") f.group.scale.y = 0.15 + 0.85 * e;
-        f.animate?.(this.time, e);
-      }
+      const ghost = !on && this.preview?.action === id && this.preview.k > 0.02;
+      f.group.visible = on || ghost;
+      let progress = 0;
+      if (f.group.visible) {
+        const e = on ? sim.eff(id) : this.preview!.k;
+        // déploiement visuel (≈ 2,5 s), indépendant de l'accélération du temps
+        const dp = on ? Math.min(1, (this.deploy.get(id) ?? 1) + dt / 2.5) : this.preview!.k;
+        if (on) this.deploy.set(id, dp);
+        progress = Math.min(e, dp);
+        if (id !== "riparian" && id !== "booms") f.group.scale.y = 0.15 + 0.85 * progress;
+        f.animate?.(this.time, id === "booms" ? dp : e);
+      } else this.deploy.delete(id);
+      const building = f.group.visible && progress < 1 && !["booms", "riparian", "cleanup", "dredge", "aeration"].includes(id);
+      this.effects.site(id, f.group.position, building, progress);
+      if (on && id === "cleanup" && Math.random() < dt * 3) this.effects.ripple(f.group.position.clone().setY(level(0.775) + 0.1), 1.2);
+      if (on && id === "dredge" && Math.random() < dt * 4)
+        this.effects.burst(f.group.position.clone().setY(level(0.6) + 0.3), "#7a6248", 3, { speed: 0.9, up: 0.6, size: 0.6, grav: 1, alpha: 0.7 });
     }
+    this.effects.update(this.time, dt);
 
     this.shadowTimer -= dt;
     if (this.shadowTimer <= 0) {
@@ -380,6 +564,11 @@ export class World {
     if (this.perf.acc > 3) {
       const fps = this.perf.n / this.perf.acc;
       this.container.dataset.fps = fps.toFixed(0);
+      if (fps < 24 && this.ratio <= 0.8) {
+        // dernier palier : on coupe les effets décoratifs, jamais la simulation
+        this.water.uniforms.uDetail.value = 0;
+        this.effects.lowQuality = true;
+      }
       if (fps < 28 && this.ratio > 0.8) {
         this.ratio = Math.max(0.8, this.ratio - 0.3);
         this.renderer.setPixelRatio(this.ratio);
