@@ -2,6 +2,12 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { Game } from "./game/Game";
 import { INTRO_CAPTIONS } from "./game/guide";
 import { World, ZONES } from "./world/World";
+import { Map2D } from "./world/Map2D";
+import type { Quality, SceneView } from "./world/types";
+import { Scanner } from "./ui/Scanner";
+import { Scada } from "./ui/Scada";
+import { ProfessorBar } from "./ui/Professor";
+import { sfx } from "./audio/sound";
 import { LENSES } from "./sim/content";
 import { Dashboard } from "./ui/Dashboard";
 import { InspectCard, InvestigatePanel, LabPanel } from "./ui/Panels";
@@ -26,16 +32,41 @@ const gameInstance = new Game(narrationUrl);
 // accès de diagnostic pour les tests automatisés : uniquement avec ?debug
 if (location.search.includes("debug")) Object.assign(window, { __riverlab: gameInstance, __riverlabAudio: audio });
 
+const pref = <T extends string>(k: string, d: T) => { try { return (localStorage.getItem(k) as T) || d; } catch { return d; } };
+const save = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* stockage refusé */ } };
+
+/** la page est elle-même l'application complète : on peut l'enregistrer pour un usage hors ligne */
+async function downloadOffline() {
+  const html = await (await fetch(location.href.split("?")[0])).text();
+  const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "RiverLab_V3_Hors_ligne.html";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
 export default function App() {
   const game = gameInstance;
   useSyncExternalStore(game.subscribe, game.getVersion);
   const stage = useRef<HTMLDivElement>(null);
-  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [force2d, setForce2d] = useState(() => location.search.includes("2d") || pref<string>("riverlab-view", "auto") === "2d");
+  const [quality, setQuality] = useState<Quality>(() => pref<Quality>("riverlab-quality", "auto"));
+  const [calm, setCalm] = useState(() => pref("riverlab-calm", window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "1" : "0") === "1");
+  const [menu, setMenu] = useState(false);
   const [sheet, setSheet] = useState<"mission" | "data" | "none">("mission");
   const [showData, setShowData] = useState(true);
   const { w, h } = useViewport();
   // hauteur réelle de la barre de commandes (elle passe sur deux lignes sur petit écran)
   const [ctrlH, setCtrlH] = useState(50);
+  const [profH, setProfH] = useState(130);
+  const profRef = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const ro = new ResizeObserver(() => setProfH(el.offsetHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const controlsRef = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
     const ro = new ResizeObserver(() => setCtrlH(el.offsetHeight));
@@ -65,28 +96,61 @@ export default function App() {
     };
   }, [game]);
 
+  // la vue est remplaçable (3D ↔ 2D) sans rien perdre : tout l'état vit dans `game`
   useEffect(() => {
     if (!stage.current) return;
-    let world: World;
-    try {
-      world = new World(stage.current, game.tick, game.pick);
-    } catch (e) {
-      console.error(e);
-      setError("Impossible d'initialiser la 3D (WebGL). Essayez un navigateur récent avec l'accélération matérielle activée.");
-      return;
+    let view: SceneView | null = null;
+    let timer = 0;
+    if (!force2d) {
+      try {
+        const w = new World(stage.current, game.tick, game.pick);
+        w.onContext = (lost) => {
+          window.clearTimeout(timer);
+          if (lost) {
+            setNotice("Affichage 3D interrompu. Récupération en cours… Votre simulation est conservée.");
+            timer = window.setTimeout(() => {
+              setNotice("La 3D n'a pas pu redémarrer : la carte 2D prend le relais, sans rien perdre.");
+              setForce2d(true);
+            }, 4000);
+          } else setNotice("Affichage 3D rétabli.");
+        };
+        view = w;
+      } catch (e) {
+        console.warn("WebGL indisponible", e);
+        stage.current.replaceChildren();
+        setNotice("La 3D (WebGL) n'est pas disponible sur cet appareil : carte 2D activée, toutes les activités restent possibles.");
+      }
     }
-    game.attach(world);
-    return () => { world.dispose(); game.world = null; };
-  }, [game]);
+    view ??= new Map2D(stage.current, game.tick, game.pick);
+    game.attach(view);
+    view.flyTo(game.view);
+    return () => { window.clearTimeout(timer); view.dispose(); game.world = null; };
+  }, [game, force2d]);
+
+  useEffect(() => { game.world?.setQuality(quality); save("riverlab-quality", quality); }, [game, quality, game.world]);
+  useEffect(() => { game.world?.setReducedMotion(calm); save("riverlab-calm", calm ? "1" : "0"); document.documentElement.classList.toggle("calm", calm); }, [game, calm, game.world]);
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(""), 9000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: PointerEvent) => { if (!(e.target as HTMLElement).closest(".menu")) setMenu(false); };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [menu]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input,select,textarea,[role=slider],.hold")) return;
       if (e.key === "Escape") {
         if (game.introCaption !== null) game.skipIntro();
-        else { game.modal = null; game.inspect = null; game.emit(); }
+        else { if (game.modal) game.modal = null; else if (game.tool) game.tool = null; else game.inspect = null; game.emit(); }
+        setMenu(false);
       }
       if (game.mode === "welcome" || game.modal) return;
+      if (e.key.toLowerCase() === "p" && !e.ctrlKey && !e.metaKey) game.setProfessor(!game.professor);
       if (e.code === "Space" && !(e.target as HTMLElement).closest("button")) { e.preventDefault(); game.togglePause(); }
       if (game.mode === "guided" && e.key === "ArrowRight") game.goStep(game.guideStep + 1);
       if (game.mode === "guided" && e.key === "ArrowLeft") game.goStep(game.guideStep - 1);
@@ -98,16 +162,17 @@ export default function App() {
   const playing = game.mode !== "welcome" && game.introCaption === null;
   const sheetH = sheet === "none" ? 44 : Math.round(h * 0.42);
 
+  const prof = game.professor && playing;
   const carded = !!game.inspect && game.inspect.kind !== "alert";
 
   useEffect(() => {
     game.world?.setInsets(
-      !playing ? { left: game.introCaption === null && !mobile ? 420 : 0, right: 0, top: 0, bottom: game.introCaption === null && mobile ? Math.round(h * 0.5) : 0 }
+      prof ? { left: 0, right: 0, top: 0, bottom: profH + 50 } : !playing ? { left: game.introCaption === null && !mobile ? 420 : 0, right: 0, top: 0, bottom: game.introCaption === null && mobile ? Math.round(h * 0.5) : 0 }
         // une fiche ouverte : la scène se recentre dans l'espace qu'elle laisse libre
         : mobile ? { left: 0, right: 0, top: carded ? Math.round(h * 0.5) : 90, bottom: sheetH + 90 }
           : { left: 332, right: showData ? 342 : landscape && carded ? 310 : 0, top: 96, bottom: landscape ? 60 : carded ? Math.round(h * 0.48) : 70 },
     );
-  }, [game, playing, mobile, landscape, sheetH, showData, carded, game.world, game.introCaption === null]);
+  }, [game, prof, profH, playing, mobile, landscape, sheetH, showData, carded, game.world, game.introCaption === null]);
 
   // sur mobile, ouvrir une fiche replie le panneau pour laisser voir la scène
   useEffect(() => {
@@ -118,20 +183,28 @@ export default function App() {
     : game.mode === "investigate" ? <InvestigatePanel game={game} />
       : game.mode === "lab" ? <LabPanel game={game} /> : null;
 
-  const lensLocked = game.mode === "investigate" && !game.inv?.solved;
+  const lensLocked = game.blind;
   const lens = LENSES.find((l) => l.id === game.lens)!;
   const openModal = (m: "compare" | "help" | "report") => { game.modal = m; game.emit(); };
 
   return (
-    <main className="app">
+    <main className={`app ${prof ? "professor" : ""} ${game.annotations ? "" : "no-annot"} ${game.world?.kind === "2d" ? "is-2d" : ""}`}>
       <div ref={stage} className="stage" />
       <div className="vignette" aria-hidden />
       {playing && <Cinematics game={game} left={mobile ? 0 : 332} right={mobile || !showData ? 0 : 342} top={96} />}
-      {playing && (!mobile || sheet === "none") && <Caption game={game} bottom={(mobile ? sheetH + 6 : 10) + ctrlH + 8} left={mobile ? 8 : 340} right={mobile || !showData ? 8 : 350} />}
+      {playing && !prof && <Caption game={game} overCard={mobile} bottom={(mobile ? sheetH + 6 : 10) + ctrlH + 8} left={mobile ? 8 : 340} right={mobile || !showData ? 8 : 350} />}
+      {prof && <Caption game={game} overCard bottom={profH + 18} left={20} right={20} />}
       {!playing && <AudioMixer floating />}
-      {error && <div className="absolute inset-x-4 top-20 z-50 rounded-xl bg-rose-900 p-4 text-white">{error}</div>}
+      {notice && <div className="notice" role="alert">{notice} <button className="btn btn-sm" onClick={() => setNotice("")}>OK</button></div>}
+      {game.narrator.blocked && (
+        <div className="notice notice-audio" role="alert">
+          🔈 Le navigateur a suspendu le son.
+          <button className="btn btn-sm btn-primary" onClick={() => { audio.unlock(); game.emit(); }}>Activer le son</button>
+          <button className="btn btn-sm" onClick={() => { game.narrator.continueSilently(); game.emit(); }}>Continuer avec les sous-titres</button>
+        </div>
+      )}
 
-      {playing && (
+      {playing && !prof && (
         <header className="topbar">
           <button className="flex items-center gap-2" onClick={() => game.home()} title="Accueil">
             <Logo />
@@ -147,14 +220,34 @@ export default function App() {
           </nav>
           <div className="flex gap-1">
             <AudioMixer />
-            <button className="btn btn-sm" onClick={() => openModal("compare")} title="Comparer les scénarios" aria-label="Comparer">⚖️<span className="hidden lg:inline"> Comparer</span></button>
-            <button className="btn btn-sm" onClick={() => openModal("report")} title="Rapport" aria-label="Rapport">📄<span className="hidden lg:inline"> Rapport</span></button>
-            <button className="btn btn-sm" onClick={() => openModal("help")} title="Aide et références" aria-label="Aide">❔<span className="hidden lg:inline"> Aide</span></button>
+            <button className="btn btn-sm hide-narrow" onClick={() => openModal("report")} title="Rapport">📄<span className="hidden xl:inline"> Rapport</span></button>
+            <button className="btn btn-sm hide-narrow" onClick={() => game.setProfessor(true)} title="Mode Professeur / Projection (P)">📽<span className="hidden xl:inline"> Projection</span></button>
+            <div className="menu relative">
+              <button className="btn btn-sm" aria-expanded={menu} aria-label="Menu des outils" onClick={() => setMenu(!menu)}>☰<span className="hidden xl:inline"> Outils</span></button>
+              {menu && (
+                <div className="menu-pop" role="group" aria-label="Outils et affichage" onClick={(e) => { if ((e.target as HTMLElement).closest("button")) setMenu(false); }}>
+                  <button className="btn btn-sm" onClick={() => game.openTool("scanner")}>🔬 Scanner de la rivière</button>
+                  <button className="btn btn-sm" onClick={() => game.openTool("scada")}>🏭 Supervision industrielle</button>
+                  <button className="btn btn-sm" onClick={() => { game.modal = "experiment"; game.emit(); }}>⚗️ Expériences parallèles</button>
+                  <button className="btn btn-sm" onClick={() => game.setProfessor(true)}>📽 Mode Projection</button>
+                  <button className="btn btn-sm" onClick={() => openModal("compare")}>⚖️ Comparer</button>
+                  <button className="btn btn-sm" onClick={() => openModal("report")}>📄 Rapport</button>
+                  <button className="btn btn-sm" onClick={() => openModal("help")}>❔ Aide et références</button>
+                  <label className="text-xs text-slate-300">Qualité d'affichage
+                    <select className="select w-full" value={quality} onChange={(e) => setQuality(e.target.value as Quality)}>
+                      <option value="auto">Automatique</option><option value="eco">Éco</option><option value="standard">Standard</option><option value="cinema">Cinéma</option>
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={calm} onChange={(e) => setCalm(e.target.checked)} /> Réduire les mouvements</label>
+                  <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={force2d} onChange={(e) => { setForce2d(e.target.checked); save("riverlab-view", e.target.checked ? "2d" : "auto"); }} /> Carte 2D (sans WebGL)</label>
+                </div>
+              )}
+            </div>
           </div>
         </header>
       )}
 
-      {playing && (
+      {playing && !prof && (
         <div className="zonebar" style={mobile ? undefined : { left: 332, right: showData ? 342 : 12 }}>
           {ZONES.map((z) => (
             <button key={z.id} className={`zone ${game.view === z.id ? "zone-on" : ""}`} onClick={() => game.flyTo(z.id)} title={z.label}>
@@ -164,13 +257,13 @@ export default function App() {
         </div>
       )}
 
-      {playing && (
+      {playing && !prof && (
         <div ref={controlsRef} className="controls" style={mobile ? { bottom: sheetH + 6, left: 6, right: 6 } : { left: 332, right: showData ? 342 : 12, bottom: 10 }}>
           <div className="pill">
             <button className="btn btn-sm btn-primary w-9" aria-label={game.paused ? "Reprendre" : "Pause"} onClick={() => game.togglePause()}>
               {game.paused ? "▶" : "❚❚"}
             </button>
-            <select className="select !w-auto" aria-label="Vitesse" value={game.speed} onChange={(e) => { game.speed = Number(e.target.value); game.emit(); }}>
+            <select className="select !w-auto" aria-label="Vitesse" disabled={game.mode === "guided"} title={game.mode === "guided" ? "Rythme réglé sur la narration" : "Vitesse du temps simulé"} value={game.speed} onChange={(e) => { game.speed = Number(e.target.value); game.emit(); }}>
               {![0.5, 1, 3, 8].includes(game.speed) && <option value={game.speed}>{game.speed.toLocaleString("fr-FR")} j/s</option>}
               <option value={0.5}>0,5 j/s</option><option value={1}>1 j/s</option><option value={3}>3 j/s</option><option value={8}>8 j/s</option>
             </select>
@@ -198,7 +291,7 @@ export default function App() {
         </div>
       )}
 
-      {playing && !mobile && (
+      {playing && !prof && !mobile && (
         <>
           <aside className="side left-3">{panel}</aside>
           {showData ? (
@@ -215,7 +308,7 @@ export default function App() {
         </>
       )}
 
-      {playing && mobile && (
+      {playing && !prof && mobile && (
         <section className="sheet" style={{ height: sheetH }}>
           <div className="flex gap-1 px-2 py-1.5">
             <button className={`tab flex-1 ${sheet === "mission" ? "tab-on" : ""}`} onClick={() => setSheet("mission")}>🎯 Mission</button>
@@ -227,6 +320,19 @@ export default function App() {
       )}
 
       {playing && <InspectCard game={game} />}
+      {prof && <ProfessorBar game={game} barRef={profRef} />}
+      {playing && game.tool && (
+        <section className={`drawer ${game.tool === "scada" ? "drawer-wide" : ""}`} role="dialog" aria-label={game.tool === "scada" ? "Supervision industrielle" : "Scanner scientifique"}>
+          <header className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-white">{game.tool === "scada" ? "🏭 Supervision industrielle (virtuelle)" : "🔬 Scanner scientifique"}</h2>
+            <span className="flex gap-1">
+              <button className="btn btn-sm btn-primary" onClick={() => game.togglePause()} aria-label={game.paused ? "Reprendre le temps" : "Pause"}>{game.paused ? "▶" : "❚❚"}</button>
+              <button className="btn btn-sm" onClick={() => { game.tool = null; game.emit(); }}>✕ Fermer</button>
+            </span>
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto">{game.tool === "scada" ? <Scada game={game} /> : <Scanner game={game} />}</div>
+        </section>
+      )}
 
       {playing && game.toast && !game.inspect && (
         <div key={game.toast.id} className={`toast toast-${game.toast.tone}`} role="status"
@@ -237,7 +343,7 @@ export default function App() {
 
       {game.paused && playing && <div className="paused-badge">❚❚ Simulation en pause</div>}
 
-      {game.mode === "welcome" && game.introCaption === null && !error && (
+      {game.mode === "welcome" && game.introCaption === null && (
         <div className="welcome">
           <div className="welcome-card">
             <div className="flex items-center gap-3"><Logo big /><div>
@@ -253,7 +359,9 @@ export default function App() {
             <div className="flex flex-wrap gap-2">
               <button className="btn btn-sm" onClick={() => game.playIntro()}>🎬 Introduction</button>
               <button className="btn btn-sm" onClick={() => openModal("help")}>❔ Aide & sources</button>
-              <button className="btn btn-sm" onClick={downloadProject}>⬇ Projet (ZIP)</button>
+              <button className="btn btn-sm" onClick={() => { sfx("click"); game.setProfessor(true); }}>📽 Projection</button>
+              <button className="btn btn-sm" onClick={downloadProject}>⬇ Sources (ZIP)</button>
+              {location.protocol.startsWith("http") && <button className="btn btn-sm" onClick={() => void downloadOffline()}>⬇ Édition hors ligne</button>}
             </div>
             <p className="text-[11px] text-slate-400">Simulation pédagogique : les valeurs affichées sont illustratives.</p>
           </div>

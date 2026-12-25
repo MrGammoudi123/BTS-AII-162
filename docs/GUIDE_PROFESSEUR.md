@@ -1,36 +1,49 @@
-# Présenter RIVERLAB à un professeur (3 à 5 minutes)
+# RiverLab V3 — Guide du professeur
 
-## Avant de commencer (30 s)
-- Ouvrir `dist/index.html` (double-clic) ou le site en ligne, en plein écran (F11). Un navigateur récent avec WebGL suffit ; aucune connexion requise.
-- Tester une fois sur l'ordinateur de la salle et vérifier la projection.
+## Objectifs pédagogiques
+À l'issue de la séance, l'élève sait : relier une source de pollution à ses effets en aval ; distinguer pollution visible et invisible ; choisir un traitement adapté et dire ce qu'il ne fait pas ; mener une comparaison avec témoin ; expliquer la boucle **Mesurer → Détecter → Décider → Agir → Vérifier**.
 
-## Accroche
-> « Au lieu de vous expliquer la pollution industrielle de l'eau, je vais la faire couler devant vous. »
+## Lancer RiverLab
+- **Hors ligne (recommandé en classe)** : double-cliquer sur `RiverLab_V3_Hors_ligne.html` (Chrome ou Edge). Aucune installation, aucun réseau.
+- **En ligne** : ouvrir l'adresse de la préversion.
+- Avant la séance : cliquer une fois dans la page (les navigateurs exigent un geste avant de jouer du son), vérifier le volume (🔊).
+- Sans 3D sur l'ordinateur : la **carte 2D** s'active seule. On peut aussi la choisir dans ☰ Outils → « Carte 2D ».
 
-## Déroulé (bouton **Visite guidée**, flèche → pour avancer)
-| Étape | À montrer | Phrase clé |
+## Mode Professeur / Projection
+📽 (ou touche **P**). Grands sous-titres, boutons de chapitres 1 à 12, ⏮ ❚❚ ↺ ⏭, plein écran, graphiques, scanner, annotations masquables, question de réflexion (🤔) par chapitre. Espace = pause ; ← → = chapitre.
+
+## Séquence conseillée (≈ 15 minutes)
+| Durée | Activité | Message clé |
 |---|---|---|
-| 1 | Vallée saine | Tout est relié par la même rivière. |
-| 2 | Front brun qui avance | La pollution se propage, elle ne « saute » pas. |
-| 3 | Vue Oxygène + courbe amont→aval | Le minimum d'oxygène est en aval du tuyau (Streeter-Phelps). |
-| 4 | Panneau Impacts | Santé, pêche, tourisme : la même eau. |
-| 5 | Station d'épuration + marais | L'oxygène revient vite, la vie lentement. |
-| 6-7 | Métaux : eau claire, poissons disparus | Transparent ≠ sain ; les sédiments gardent la mémoire. |
-| 8-9 | Cuve qui fuit, barrages | Ce qui flotte se confine ; ce qui est dissous, non. |
-| 10 | Vue Température | Une pollution sans aucun produit chimique. |
-| 11 | Déchets et microplastiques | Fermer le robinet avant d'éponger. |
-| 12 | Comparateur | Cinq problèmes, cinq réponses : prévenir d'abord. |
+| 3 min | Projection : visite guidée (narration de 2 min 51) | Ce qui entre en amont voyage |
+| 2 min | 🔬 Scanner : lancer « Métaux » au labo, ouvrir le scanner, basculer « À l'œil nu » / « Avec instruments » | Transparent ne veut pas dire sain |
+| 3 min | 🏭 Supervision : « Simuler un incident : Eaux usées », Automatique, vitesse 3 j/s, puis « Calculer la comparaison » | L'automatisation raccourcit la réaction |
+| 3 min | ⚗️ Expériences : « Fuite d'huile : réagir tôt ou tard » | Un témoin rend la comparaison juste |
+| 4 min | 🚒 Mission « Marée noire » jouée par la classe | Prioriser sous contrainte |
 
-La visite est un documentaire narré : les chapitres s'enchaînent automatiquement (environ 3 min 10). Décocher **Enchaîner les chapitres** pour commenter entre deux, ou mettre en **pause** (Espace). En salle, régler le son avec 🔊 et laisser les sous-titres activés. Pour écourter, sauter les chapitres 4 et 11.
+Ne montrez pas tout : ces cinq temps suffisent.
 
-**Gestes de terrain** (enquête et labo) : maintenir pour prélever ou construire, tourner la vanne de la cuve, tirer le barrage flottant, glisser pour ramasser ou draguer. Un bouton « sans le geste » reste disponible.
+## Visite guidée
+12 chapitres. La science suit la position de la voix : pause, fenêtre ouverte, onglet masqué ou ordinateur lent ne décalent pas les événements. Chaque chapitre repart d'un état préparé (le « jour simulé » affiché change) : précisez aux élèves que c'est une nouvelle démonstration.
 
-## Pour les questions (au choix)
-- **Enquête** : le professeur choisit les indices. Prélever A puis B, cliquer « Voir les suspects », diagnostiquer, réparer, lire le rapport.
-- **Labo libre** : activer une solution *inadaptée* (barrage flottant contre les métaux) et montrer que la courbe ne bouge pas.
-- **Étiage** : curseur « Débit » au minimum, puis comparer (moins de dilution).
+## Enquête environnementale
+1. Lire l'alerte. 2. Prélever en amont (A) et en aval (B ou C). 3. Inspecter au moins deux suspects. 4. Choisir une **hypothèse** puis la **mesure qui la prouve**. 5. Engager des solutions. 6. Suivre. 7. Rapport final (imprimable), avec chronologie et risques restants.
+En bas du panneau : **Missions d'urgence** facultatives (crédits fictifs, échéance, bilan et attestation imprimables).
 
-## Questions probables
-- *« Ces chiffres sont-ils réels ? »* Non : ce sont des illustrations pédagogiques. Les mécanismes (dilution, consommation d'oxygène, sédimentation, persistance) sont réels ; les coefficients sont choisis pour être visibles en quelques secondes.
-- *« Qu'est-ce qui est simplifié ? »* Rivière à une dimension, pas de saisons ni de nitrates/phosphates, biodiversité résumée en un indice, pas de coût chiffré.
-- *« Pourquoi le dragage est-il marqué “prudence” ? »* Il remet en suspension des sédiments contaminés ; il faut d'abord couper la source et traiter les boues.
+## Expérience contrôlée
+☰ Outils → Expériences : question → hypothèse → conditions communes → stratégies A et B → Lancer → comparer → conclusion → imprimer. Les deux copies partent exactement du même état. Pour rester rigoureux, ne changer **qu'une** variable entre A et B.
+
+## Automatisme industriel
+Capteurs virtuels AIT/TIT/XT en aval des rejets (détection) et à la station B (vérification) ; actionneurs P/XV/K/M. En **manuel**, les alarmes se déclenchent mais rien n'agit : c'est l'élève qui commande. En **automatique**, la règle « SI mesure au-delà du seuil ALORS démarrer » s'exécute à chaque cycle. Faire remarquer les limites : un vrai automate gère pannes de capteur, sécurités, interverrouillages et validation humaine. L'automate ne retire jamais un traitement.
+
+## Lire les mesures
+- **mg/L, µg/L, °C** : grandeurs simulées. **Indice** : échelle illustrative sans unité.
+- O₂ dissous : sous ≈ 5–6 mg/L, stress des poissons (repère pédagogique).
+- « Vie aquatique », « biodiversité » (0–100) : indices d'impact, pas des relevés.
+- ▲ : valeur anormale par rapport à la rivière saine du modèle.
+
+## Limites du modèle (à dire en classe)
+- Modèle pédagogique à une dimension, 96 tronçons, non calibré, non validé ; temps très compressé.
+- Les « métaux » sont un indicateur générique ; aucun chiffre ne prouve une conformité.
+- Un indice proche de 100 après traitement ne signifie pas qu'un écosystème réel est rétabli : sédiments, sols, bioaccumulation et microplastiques sont affichés à part.
+- Aucun seuil présenté n'est une norme tunisienne.

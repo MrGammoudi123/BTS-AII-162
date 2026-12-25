@@ -26,6 +26,33 @@ export const IMPACTS: { k: keyof Impacts; label: string; icon: string; low: stri
 const profileValue = (f: Fields, v: Variable, i: number) =>
   v === "temp" ? 15 + f.dT[i] : v === "waste" ? f.wasteF[i] + f.wasteB[i] : f[VARS[v].field][i];
 
+/** extrêmes, comparaison amont/aval et contamination qui subsiste */
+export function Persistence({ game }: { game: Game }) {
+  const sim = game.sim;
+  if (!sim.hasPollution()) return null;
+  const r = sim.residual(), up = sim.sample("A"), down = sim.sample("B");
+  const sources = sim.everPolluted();
+  const lastAction = Object.values(sim.actions).sort((a, b) => b! - a!)[0];
+  const items: [string, number, number, string][] = [
+    ["Sédiments (métaux)", r.sediment, 8, r.sediment.toFixed(0)], ["Bioaccumulation poissons", r.fish, 3, r.fish.toFixed(1)], ["Sols irrigués", r.soil, 8, r.soil.toFixed(0)],
+    ["Berges : hydrocarbures", r.bankOil, 0.8, r.bankOil.toFixed(1)], ["Berges : déchets", r.bankWaste, 5, r.bankWaste.toFixed(1)], ["Microplastiques", r.micro, 0.3, r.micro.toFixed(2)],
+  ];
+  return (
+    <section className="card space-y-1 text-xs text-slate-300">
+      <h3 className="panel-title">Persistance et extrêmes · jour {sim.t.toFixed(0)}</h3>
+      <p>Sources : {sources.filter((p) => sim.sources[p] !== undefined && sim.sourceStrength(p) > 0.3).length} active(s) sur {sources.length} déclenchée(s)
+        {lastAction !== undefined && ` · ${(sim.t - lastAction).toFixed(0)} j depuis la dernière intervention`}</p>
+      <p>O₂ minimal historique : <b>{sim.peak.doMin.toFixed(1)} mg/L</b> · Amont → aval (B) : {up.dox.toFixed(1)} → {down.dox.toFixed(1)} mg/L</p>
+      <p>Maxima : DBO₅ {sim.peak.bod.toFixed(0)} mg/L · métaux {sim.peak.metal.toFixed(0)} µg/L · +{sim.peak.dT.toFixed(1)} °C</p>
+      <p className="font-semibold text-white">Contamination résiduelle (indices illustratifs)</p>
+      <ul className="grid grid-cols-2 gap-x-2">
+        {items.map(([k, v, lim, txt]) => <li key={k} className={v > lim ? "font-bold text-amber-200" : ""}>{v > lim ? "▲ " : "✓ "}{k} : {txt}</li>)}
+      </ul>
+      <p className="text-[11px] text-slate-400">Une eau redevenue claire ne signifie pas un écosystème rétabli.</p>
+    </section>
+  );
+}
+
 export function DisclaimerBadge() {
   return (
     <p className="rounded-lg border border-amber-300/30 bg-amber-300/10 px-2 py-1.5 text-[11px] leading-snug text-amber-200">
@@ -75,7 +102,7 @@ export function Dashboard({ game }: { game: Game }) {
   const inv = game.mode === "investigate" ? game.inv : null;
 
   // Enquête non résolue : seules les analyses d'échantillons sont disponibles
-  if (inv && !inv.solved) {
+  if (inv && game.blind) {
     const latest = (["A", "B", "C"] as const)
       .map((k) => ({ k, s: [...inv.samples].reverse().find((x) => x.station === k) }))
       .filter((x) => x.s)
@@ -161,6 +188,7 @@ export function Dashboard({ game }: { game: Game }) {
           {snap && <p className="text-[11px] text-slate-400">Le trait blanc indique le niveau avant intervention.</p>}
         </div>
       )}
+      <Persistence game={game} />
       <DisclaimerBadge />
     </div>
   );

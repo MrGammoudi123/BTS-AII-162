@@ -42,6 +42,8 @@ vec4 waterColor(vec2 p, float u, float edge){
   col += vec3(.25,.55,.55)*pow(ca,8.)*smoothstep(.45,1.,edge)*.5;
   float alpha = .88;
   if(uLens==0){
+    // eau claire : les hauts-fonds laissent deviner le lit (transparent ne veut pas dire sain)
+    alpha = mix(.9, .66, smoothstep(.55,.95,edge));
     // matière organique : eau brune et trouble, mousse
     float murk = smoothstep(.015,.3,org);
     col = mix(col, vec3(.40,.26,.08)+(rip-.5)*.16, murk*.95);
@@ -92,7 +94,7 @@ vec3 surface(vec3 col, vec3 w, vec2 p, float slick){
   vec2 o1 = vec2(-t*3.1, uTime*.35), o2 = vec2(-t*4.6, -uTime*.5);
   // appareils modestes : surface plane, sans calcul de vaguelettes
   vec3 N = vec3(0.,1.,0.);
-  if(uDetail > .5){
+  if(uDetail > .5){ /* vaguelettes */
     float h0 = n2(q+o1);
     float hx = n2(q+vec2(e,0.)+o1), hz = n2(q+vec2(0.,e)+o1);
     float ripple = n2(q*2.3+o2)-.5;
@@ -104,6 +106,11 @@ vec3 surface(vec3 col, vec3 w, vec2 p, float slick){
   col = mix(col, uSkyCol, clamp(fres*.85 + .04, 0., .6)*natural);
   float spec = pow(max(dot(reflect(-uSunDir,N), V),0.), 90.);
   col += uSunCol*spec*(1.1 + slick*1.5)*natural;
+  if(uDetail > 1.5){
+    // profil Cinéma : scintillement du soleil sur les rides
+    float glint = smoothstep(.83,.97, n2(p*7. + vec2(-t*4., uTime*1.3))) * smoothstep(.45,.95, n2(p*3.1 - vec2(t*2., uTime*.7)));
+    col += uSunCol*glint*.5*natural*(1.-slick);
+  }
   return col;
 }
 vec3 haze(vec3 col, vec3 w){

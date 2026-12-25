@@ -1,17 +1,21 @@
 import { DT, POLLUTIONS, Sim, type ActionId, type Impacts, type PollutionId, type Sample } from "../sim/model";
 import { ACTIONS, SCENARIOS, actionById, verdict, type Lens } from "../sim/content";
 import { GUIDE, INTRO_CAPTIONS, beatTime, type Beat } from "./guide";
-import type { Frame, Hotspot, World } from "../world/World";
+import type { Frame, Hotspot } from "../world/World";
+import type { SceneView } from "../world/types";
 import type { ViewId } from "../world/views";
 import { Narrator } from "../audio/narrator";
 import { SEGMENTS } from "../audio/narrationData";
 import { sfx, updateSoundscape } from "../audio/sound";
+import { Supervisor } from "./supervisor";
+import { Mission, MISSIONS, SAMPLE_COST, costOf } from "./mission";
 
 export type Mode = "welcome" | "guided" | "investigate" | "lab";
 export type LabKey = PollutionId | "free";
 export type Tab = "measures" | "profile" | "timeline" | "impacts";
 export type Variable = "dox" | "bod" | "temp" | "metal" | "sed" | "oil" | "waste" | "bio";
-export type Modal = null | "report" | "compare" | "help" | "diagnose";
+export type Modal = null | "report" | "compare" | "help" | "diagnose" | "experiment" | "mission";
+export type Tool = null | "scanner" | "scada";
 export type Inspect = null | { kind: "source"; id: PollutionId } | { kind: "station"; id: "A" | "B" | "C" } | { kind: "site"; id: ActionId } | { kind: "alert" };
 
 export type Investigation = {
@@ -23,6 +27,11 @@ export type Investigation = {
 };
 
 /** État de l'application, partagé entre l'interface React et la scène 3D. */
+/** indicateurs qui démontrent réellement chaque hypothèse */
+export const EVIDENCE: Record<PollutionId, Variable[]> = {
+  wastewater: ["bod", "dox"], metals: ["metal", "sed"], waste: ["waste"], oil: ["oil"], thermal: ["temp"],
+};
+
 export class Game {
   mode: Mode = "welcome";
   sim = new Sim();
@@ -51,7 +60,46 @@ export class Game {
 
   /** geste en cours (prévisualisé dans la scène avant validation) */
   preview: { action: ActionId; k: number } | null = null;
-  private building = new Set<ActionId>();
+  /** chantiers en cours, propres à chaque état simulé (pas de confusion entre scénarios) */
+  private works = new WeakMap<Sim, Set<ActionId>>();
+  private get building() {
+    let s = this.works.get(this.sim);
+    if (!s) this.works.set(this.sim, (s = new Set()));
+    return s;
+  }
+  tool: Tool = null;
+  scanPos = 0.49;
+  mission: Mission | null = null;
+  professor = false;
+  annotations = true;
+  /** enquête non résolue ou mission en cours : seules les analyses prélevées sont visibles */
+  get blind() {
+    return this.mode === "investigate" && !!this.inv && (!this.inv.solved || (!!this.mission && !this.mission.done));
+  }
+  setProfessor(on: boolean) {
+    this.professor = on;
+    this.inspect = null;
+    if (on && this.mode === "welcome") this.startGuided();
+    else this.emit();
+  }
+  /** outils d'observation : ils n'interrompent pas la simulation */
+  openTool(t: Tool) {
+    if (t === "scanner" && this.blind) {
+      this.notify("Le scanner est verrouillé : ici, les mesures s'obtiennent par prélèvement.", "info");
+      return this.emit();
+    }
+    if (t === "scada" && this.mode === "investigate" && (this.mission || this.inv?.samples.length) && typeof window !== "undefined" &&
+      !window.confirm("La supervision s'ouvre dans le laboratoire : l'activité en cours sera abandonnée. Continuer ?")) return;
+    if (t === "scada" && this.mode !== "lab") this.startLab("free");
+    this.tool = this.tool === t ? null : t;
+    this.inspect = null;
+    this.emit();
+  }
+  scada = new Supervisor((a) => this.startWorks(a));
+  /** horloge de la visite : position audio déjà simulée et jours accumulés */
+  private guidePos = 0;
+  private guideDays = 0;
+  private guideSteps = 0;
   private celebrated = false;
 
   constructor(narrationUrl: string | null = null) {
@@ -65,7 +113,7 @@ export class Game {
 
   introCaption: number | null = null;
 
-  world: World | null = null;
+  world: SceneView | null = null;
   version = 0;
   private listeners = new Set<() => void>();
   private acc = 0;
@@ -84,7 +132,7 @@ export class Game {
     this.listeners.forEach((l) => l());
   }
 
-  attach(world: World) {
+  attach(world: SceneView) {
     this.world = world;
     this.hotSig = "";
     this.emit();
@@ -95,10 +143,11 @@ export class Game {
     this.syncNarration();
     const narr = this.narrator.status;
     const running = !this.paused && !this.modal && this.introCaption === null && !(this.mode === "guided" && narr === "loading");
-    if (running) {
-      this.acc += dt * this.speed;
+    // en visite guidée, seule la position de la narration fait avancer la science (tickGuide)
+    if (running && (this.mode !== "guided" || this.narrator.status === "ended")) {
+      this.acc += Math.min(dt, 0.25) * this.speed;
       let n = 0;
-      while (this.acc >= DT && n < 40) { this.sim.step(DT); this.acc -= DT; n++; }
+      while (this.acc >= DT && n < 80) { this.stepOnce(); this.acc -= DT; n++; }
     }
     this.impacts = this.sim.impacts();
     if (this.mode === "guided") this.tickGuide(dt, running);
@@ -178,15 +227,42 @@ export class Game {
     else if (!hold && n.status === "paused") n.resume();
   }
 
+  /** un pas de simulation et les automatismes qui l'observent */
+  private stepOnce() {
+    this.sim.step(DT);
+    if (this.mode === "lab") this.scada.scan(this.sim);
+    if (this.mission?.onStep(this.sim)) {
+      this.paused = true;
+      this.modal = "mission";
+      sfx("complete");
+    }
+  }
+
+  /** fait avancer la science jusqu'à la position `pos` (s) de la narration : indépendant du nombre d'images */
+  private simulateTo(pos: number) {
+    if (pos <= this.guidePos) return;
+    this.guideDays += (pos - this.guidePos) * this.speed;
+    this.guidePos = pos;
+    const target = Math.floor(this.guideDays / DT + 1e-6);
+    while (this.guideSteps < target) { this.stepOnce(); this.guideSteps++; }
+  }
+
   private tickGuide(dt: number, running: boolean) {
     this.narrator.update(dt);
+    const status = this.narrator.status;
+    if (status === "loading" || status === "idle") return;
     const pos = this.narrator.position;
-    while (this.beatIndex < this.beats.length && pos >= this.beats[this.beatIndex].t) this.runBeat(this.beats[this.beatIndex++].b);
+    while (this.beatIndex < this.beats.length && pos >= this.beats[this.beatIndex].t) {
+      this.simulateTo(this.beats[this.beatIndex].t);
+      this.runBeat(this.beats[this.beatIndex++].b);
+    }
+    this.simulateTo(pos);
+    this.impacts = this.sim.impacts();
     const cues = SEGMENTS[this.guideStep].cues;
     let c = 0;
     while (c + 1 < cues.length && cues[c + 1].t <= pos) c++;
     if (c !== this.cueIndex) { this.cueIndex = c; this.emit(); }
-    if (this.narrator.status === "ended" && running && this.guideAuto && this.guideStep < GUIDE.length - 1) {
+    if (status === "ended" && running && this.guideAuto && this.guideStep < GUIDE.length - 1) {
       // temps réel (et non nombre d'images) : même rythme sur un appareil lent
       const now = Date.now();
       this.endTimer += this.endStamp ? Math.max(dt, Math.min(1, (now - this.endStamp) / 1000)) : dt;
@@ -196,7 +272,7 @@ export class Game {
   }
 
   private runBeat(b: Beat) {
-    if (b.pollute) this.sim.pollute(b.pollute);
+    if (b.pollute) { this.sim.pollute(b.pollute); this.world?.spotlight(b.pollute); }
     b.actions?.forEach((a) => {
       if (this.sim.actions[a] === undefined) this.startWorks(a);
     });
@@ -218,6 +294,7 @@ export class Game {
   }
 
   private startWorks(a: ActionId) {
+    if (this.sim.actions[a] !== undefined) return;
     this.sim.toggleAction(a, true);
     this.building.add(a);
     sfx(a === "booms" ? "splash" : "install");
@@ -231,7 +308,16 @@ export class Game {
   }
 
   private resetUi() {
+    if (this.introCaption !== null) {
+      this.introCaption = null;
+      this.world?.cancelIntro();
+    }
+    this.world?.spotlight(null);
     this.narrator.stop();
+    this.mission = null;
+    this.tool = null;
+    this.scada.reset();
+    this.scada.auto = false;
     this.callout = null;
     this.preview = null;
     this.building.clear();
@@ -295,6 +381,9 @@ export class Game {
     actions.forEach((a) => sim.toggleAction(a, true));
     sim.advance(after);
     this.sim = sim;
+    this.guidePos = 0;
+    this.guideDays = 0;
+    this.guideSteps = 0;
     this.impacts = sim.impacts();
     this.lens = s.lens;
     this.speed = s.speed;
@@ -342,6 +431,14 @@ export class Game {
   takeSample(st: "A" | "B" | "C") {
     if (!this.inv) return;
     const s = this.sim.sample(st);
+    if (this.inv.samples.some((x) => x.station === st && Math.abs(x.day - s.day) < DT / 2)) {
+      this.notify(`Station ${st} déjà prélevée à cet instant : avancez le temps pour un nouvel échantillon.`, "info");
+      return this.emit();
+    }
+    if (this.mission && !this.mission.monitor()) {
+      this.notify(`Budget insuffisant pour une analyse (${SAMPLE_COST} crédit).`, "warn");
+      return this.emit();
+    }
     this.inv.samples = [...this.inv.samples, s];
     sfx("sample");
     this.world?.sampleAt(st);
@@ -354,23 +451,59 @@ export class Game {
     return s.some((x) => x.station === "A") && s.some((x) => x.station !== "A");
   }
 
-  diagnose(p: PollutionId) {
+  get canDiagnose() {
+    return !!this.inv && this.sampledBoth && this.inv.inspected.length >= 2;
+  }
+
+  /** `evidence` : la mesure que l'élève présente à l'appui de son hypothèse */
+  diagnose(p: PollutionId, evidence?: Variable) {
     const inv = this.inv;
-    if (!inv) return;
-    if (p === inv.culprit) {
+    if (!inv || inv.solved) return false;
+    if (!this.canDiagnose) {
+      sfx("error");
+      this.notify("Preuves insuffisantes : prélevez en amont et en aval, puis inspectez au moins deux suspects.", "warn");
+      this.emit();
+      return false;
+    }
+    const down = [...inv.samples].reverse().find((s) => s.station !== "A")!;
+    const up = [...inv.samples].reverse().find((s) => s.station === "A")!;
+    if (p === inv.culprit && evidence && !EVIDENCE[p].includes(evidence)) {
+      sfx("error");
+      this.notify("Hypothèse plausible, mais cette mesure ne la démontre pas. Choisissez l'indicateur qui distingue vraiment cette pollution.", "warn");
+    } else if (p === inv.culprit) {
       inv.solved = true;
       sfx("complete");
       this.world?.setMood("day");
       this.modal = null;
+      this.tool = null;
       this.lens = SCENARIOS[p].lens;
       this.tab = "profile";
       this.notify(`Diagnostic confirmé : ${SCENARIOS[p].short}. Les vues capteurs et les chantiers sont débloqués.`, "ok");
     } else {
       sfx("error");
       if (!inv.wrong.includes(p)) inv.wrong.push(p);
-      this.notify(`Pas cohérent : « ${SCENARIOS[p].short} » — ${SCENARIOS[p].keyIndicator.toLowerCase()} ne collent pas avec vos observations. Comparez amont et aval.`, "warn");
+      this.notify(`Pas cohérent : « ${SCENARIOS[p].short} » attendrait un signal sur ${SCENARIOS[p].keyIndicator.toLowerCase()}. Amont → aval : O₂ ${up.dox.toFixed(1)} → ${down.dox.toFixed(1)} mg/L, ${up.temp.toFixed(1)} → ${down.temp.toFixed(1)} °C, métaux ${up.metal.toFixed(0)} → ${down.metal.toFixed(0)} µg/L.`, "warn");
     }
     this.emit();
+    return inv.solved;
+  }
+
+  // ───────── Mission d'urgence (facultative) ─────────
+  startMission(id: PollutionId) {
+    const def = MISSIONS.find((m) => m.id === id)!;
+    this.resetUi();
+    this.mode = "investigate";
+    this.inv = { culprit: id, samples: [], inspected: [id], solved: true, wrong: [] };
+    this.sim = Mission.scenario(def);
+    this.mission = new Mission(def, this.sim);
+    this.impacts = this.sim.impacts();
+    this.lens = "natural";
+    this.speed = 0.5;
+    this.tab = "measures";
+    this.paused = true;
+    this.world?.setMood("overcast");
+    sfx("alert");
+    this.flyTo(`src:${id}`);
   }
 
   // ───────── Labo libre ─────────
@@ -386,6 +519,10 @@ export class Game {
   /** chaque scénario conserve son propre état : on peut passer de l'un à l'autre */
   selectLab(key: LabKey) {
     this.labKey = key;
+    this.preview = null;
+    this.callout = null;
+    this.toast = null;
+    this.scada.reset();
     if (!this.labSims.has(key)) this.labSims.set(key, new Sim());
     this.sim = this.labSims.get(key)!;
     this.acc = 0;
@@ -397,7 +534,9 @@ export class Game {
   }
 
   triggerPollution(p: PollutionId) {
+    if (this.sim.sources[p] !== undefined) return;
     this.sim.pollute(p);
+    this.world?.spotlight(p);
     sfx("alert");
     this.paused = false;
     this.notify(`${SCENARIOS[p].short} : rejet en cours. Observez la propagation vers l'aval.`, "warn");
@@ -405,7 +544,9 @@ export class Game {
   }
 
   stopSource(p: PollutionId) {
-    delete this.sim.sources[p];
+    if (this.sim.sources[p] === undefined) return;
+    this.sim.stop(p);
+    this.notify(`${SCENARIOS[p].short} : rejet arrêté. La contamination déjà émise reste à surveiller.`, "info");
     this.emit();
   }
 
@@ -417,16 +558,23 @@ export class Game {
       fresh.intensity = old.intensity;
       this.labSims.set(this.labKey, fresh);
       this.sim = fresh;
+      this.acc = 0;
+      this.preview = null;
+      this.inspect = null;
+      this.scada.reset();
       this.lens = "natural";
       this.paused = false;
       this.notify("Scénario réinitialisé : rivière saine.", "info");
       this.emit();
-    } else if (this.mode === "investigate" && this.inv) this.startInvestigation(this.inv.culprit);
+    } else if (this.mission) this.startMission(this.mission.def.id);
+    else if (this.mode === "investigate" && this.inv) this.startInvestigation(this.inv.culprit);
     else if (this.mode === "guided") this.goStep(this.guideStep);
   }
 
   skip(days: number) {
-    this.sim.advance(days);
+    if (this.mode === "guided") return;
+    const n = Math.round(days / DT);
+    for (let i = 0; i < n && !(this.mission?.done); i++) this.stepOnce();
     this.impacts = this.sim.impacts();
     this.notify(`+${days} jours simulés.`, "info");
     this.emit();
@@ -435,20 +583,40 @@ export class Game {
   toggleAction(a: ActionId) {
     const on = this.sim.actions[a] === undefined;
     this.preview = null;
+    if (this.mode === "investigate" && this.inv && !this.inv.solved) {
+      this.notify("Posez d'abord votre diagnostic avant d'engager des travaux.", "warn");
+      return this.emit();
+    }
+    if (this.mission) {
+      if (!on) { this.notify("En mission, un engagement de budget ne se reprend pas.", "warn"); return this.emit(); }
+      if (this.mission.done) { this.notify("La mission est terminée : lancez-en une nouvelle pour essayer une autre stratégie.", "info"); return this.emit(); }
+      if (!this.mission.buy(a, this.sim)) {
+        sfx("error");
+        this.notify(`Budget insuffisant : ${costOf(a)} crédits demandés, ${this.mission.left} disponibles.`, "warn");
+        return this.emit();
+      }
+    }
     if (on) this.startWorks(a);
     else {
       this.sim.toggleAction(a, false);
       this.building.delete(a);
       sfx("click");
     }
+    if (on && this.mode === "lab") this.scada.noteCommand(this.sim.t, a, true);
     if (on) {
-      const active = Object.keys(this.sim.sources) as PollutionId[];
+      const active = this.sim.everPolluted();
       if (active.length) {
-        const vs = active.map((p) => verdict(p, a));
-        const best = vs.find((v) => v.v === "eff") ?? vs.find((v) => v.v === "risk") ?? vs.find((v) => v.v === "part") ?? vs[0];
-        this.notify(`${actionById[a].name} — ${best.text}`, best.v === "eff" ? "ok" : best.v === "no" || best.v === "risk" ? "warn" : "info");
+        const vs = active.map((p) => ({ p, ...verdict(p, a) }));
+        let text = vs[0].text;
+        if (vs.length > 1) {
+          const names = (kind: string) => vs.filter((v) => v.v === kind).map((v) => SCENARIOS[v.p].short).join(", ");
+          text = ([["eff", "efficace"], ["part", "partiel"], ["no", "sans effet"], ["risk", "risque"]] as const)
+            .filter(([k]) => names(k)).map(([k, label]) => `${label} : ${names(k)}`).join(" · ");
+        }
+        const tone = vs.some((v) => v.v === "no" || v.v === "risk") ? "warn" : vs.some((v) => v.v === "eff") ? "ok" : "info";
+        this.notify(`${actionById[a].name} — ${text}`, tone);
       } else this.notify(`${actionById[a].name} en place (aucune pollution active).`, "info");
-      this.paused = false;
+      if (!this.mission) this.paused = false;
     }
     this.emit();
   }

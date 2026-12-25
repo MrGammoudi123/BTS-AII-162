@@ -204,6 +204,8 @@ export const REFERENCES: { title: string; detail: string; url: string }[] = [
   { title: "ITOPF – Technical Information Papers", detail: "Devenir des hydrocarbures, barrages flottants, écrémeurs, nettoyage des rivages.", url: "https://www.itopf.org/knowledge-resources/documents-guides/" },
   { title: "US EPA – Clean Water Act, section 316(a) : rejets thermiques", detail: "Encadrement des rejets d'eaux de refroidissement et effets sur les espèces.", url: "https://www.epa.gov/cooling-water-intakes" },
   { title: "PNUE (2021), From Pollution to Solution", detail: "Déchets marins, plastiques et microplastiques : sources, transport et persistance.", url: "https://www.unep.org/resources/pollution-solution-global-assessment-marine-litter-and-plastic-pollution" },
+  { title: "NOAA Marine Debris Program — microplastiques", detail: "Définition, sources et devenir des fragments plastiques.", url: "https://marinedebris.noaa.gov/what-marine-debris/microplastics" },
+  { title: "OMS — Guidelines for Safe Recreational Water Environments", detail: "Indicateurs microbiologiques et risques liés à la baignade.", url: "https://www.who.int/publications/i/item/9789240031302" },
   { title: "Directive 2000/60/CE (cadre sur l'eau)", detail: "Objectif de bon état des masses d'eau.", url: "https://eur-lex.europa.eu/eli/dir/2000/60/oj" },
   { title: "Directive (UE) 2024/3019 sur les eaux urbaines résiduaires", detail: "Exigences renforcées de traitement, micropolluants et responsabilité des producteurs.", url: "https://eur-lex.europa.eu/eli/dir/2024/3019/oj" },
   { title: "Directive 2010/75/UE sur les émissions industrielles", detail: "Meilleures techniques disponibles et autorisations de rejet.", url: "https://eur-lex.europa.eu/eli/dir/2010/75/oj" },
