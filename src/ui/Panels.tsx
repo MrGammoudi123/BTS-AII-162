@@ -1,12 +1,13 @@
 import { POLLUTIONS, type PollutionId } from "../sim/model";
 import { ACTIONS, SCENARIOS, verdict, VERDICT_LABEL, actionById } from "../sim/content";
 import { HoldButton, Intervention } from "./Interventions";
+import { MissionList, MissionPanel } from "./Mission";
 import type { Game } from "../game/Game";
 
 export const VERDICT_CLASS = { eff: "chip-ok", part: "chip-part", no: "chip-no", risk: "chip-risk" } as const;
 
 function ActionList({ game }: { game: Game }) {
-  const active = Object.keys(game.sim.sources) as PollutionId[];
+  const active = game.sim.everPolluted();
   return (
     <div className="space-y-1.5">
       {ACTIONS.map((a) => {
@@ -103,6 +104,12 @@ export function LabPanel({ game }: { game: Game }) {
         <button className="btn btn-sm flex-1" onClick={() => { game.modal = "report"; game.emit(); }}>📄 Rapport</button>
       </div>
 
+      <div className="grid grid-cols-3 gap-1.5">
+        <button className="scen" onClick={() => game.openTool("scanner")}><span aria-hidden className="text-lg">🔬</span>Scanner</button>
+        <button className="scen" onClick={() => game.openTool("scada")}><span aria-hidden className="text-lg">🏭</span>Supervision</button>
+        <button className="scen" onClick={() => { game.modal = "experiment"; game.emit(); }}><span aria-hidden className="text-lg">⚗️</span>Expériences</button>
+      </div>
+
       <h3 className="panel-title">Solutions</h3>
       <label className="flex items-center gap-2 text-xs text-slate-300">
         <input type="checkbox" checked={game.showSites} onChange={(e) => { game.showSites = e.target.checked; game.emit(); }} />
@@ -114,6 +121,7 @@ export function LabPanel({ game }: { game: Game }) {
 }
 
 export function InvestigatePanel({ game }: { game: Game }) {
+  if (game.mission) return <MissionPanel game={game} />;
   const inv = game.inv!;
   const sc = SCENARIOS[inv.culprit];
   const acted = Object.keys(game.sim.actions).length > 0;
@@ -163,6 +171,7 @@ export function InvestigatePanel({ game }: { game: Game }) {
         </>
       )}
       <button className="btn btn-sm w-full" onClick={() => game.startInvestigation()}>↻ Nouvelle enquête</button>
+      <MissionList game={game} />
     </div>
   );
 }
@@ -193,6 +202,7 @@ export function InspectCard({ game }: { game: Game }) {
     const show = game.mode === "investigate" ? taken : s;
     body = (
       <>
+        {show && game.mode === "investigate" && <p className="text-amber-200">Échantillon prélevé au jour {show.day.toFixed(1)} (jour actuel {sim.t.toFixed(1)}).</p>}
         {show ? (
           <ul className="grid grid-cols-2 gap-1.5 tabular-nums">
             {[["Température", `${show.temp.toFixed(1)} °C`], ["Oxygène", `${show.dox.toFixed(1)} mg/L`], ["DBO₅", `${show.bod.toFixed(1)} mg/L`], ["E. coli", `${show.path.toFixed(0)}/100 mL`], ["Métaux", `${show.metal.toFixed(0)} µg/L`], ["Sédiments", show.sed.toFixed(0)], ["Hydrocarbures", show.oil.toFixed(1)], ["Déchets", show.waste.toFixed(0)]].map(([k, v]) => (
@@ -238,7 +248,7 @@ export function InspectCard({ game }: { game: Game }) {
   } else if (ins.kind === "site") {
     const a = actionById[ins.id];
     const on = sim.actions[ins.id] !== undefined;
-    const active = Object.keys(sim.sources) as PollutionId[];
+    const active = sim.everPolluted();
     icon = a.icon;
     title = a.name;
     body = (

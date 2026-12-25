@@ -60,7 +60,8 @@ export type Fields = {
   oilBank: Float32Array;
   wasteF: Float32Array; // déchets flottants (indice)
   wasteB: Float32Array; // déchets échoués
-  micro: Float32Array;  // microplastiques (indice)
+  micro: Float32Array;  // microplastiques retenus (sédiments, berges) — persistants
+  microW: Float32Array; // microplastiques mobiles en suspension, transportés vers la mer
   dT: Float32Array;     // échauffement °C
   dox: Float32Array;    // oxygène dissous mg/L
   bio: Float32Array;    // biodiversité aquatique 0–100
@@ -83,6 +84,11 @@ export type HistoryPoint = {
   A: Sample; B: Sample; C: Sample;
   bioMean: number;
 };
+
+export type SimEvent = { t: number; type: "start" | "stop" | "on" | "off"; id: PollutionId | ActionId };
+
+/** Un barrage flottant retient moins bien quand le courant accélère (entraînement sous la jupe). */
+export const boomEfficiency = (flow: number) => (flow <= 1 ? 1 : Math.max(0.35, 1 - (flow - 1) * 0.65));
 
 export const BASE_TEMP = 15;
 export const doSat = (T: number) => 14.652 - 0.41022 * T + 0.007991 * T * T - 0.000077774 * T * T * T;
@@ -107,6 +113,12 @@ export class Sim {
   tourism = 100;
   crop = 100;
   history: HistoryPoint[] = [];
+  /** journal permanent : arrêter une source ne l'efface jamais */
+  events: SimEvent[] = [];
+  /** hydrocarbures récupérés par les écrémeurs (indice cumulé) : un déchet à traiter */
+  recoveredOil = 0;
+  /** microplastiques partis en mer (indice cumulé) */
+  microSea = 0;
   /** état juste avant la première intervention (comparaison avant / après) */
   snapshot: { day: number; f: Fields; impacts: Impacts; B: Sample; C: Sample } | null = null;
   peak = { doMin: 20, bod: 0, path: 0, metal: 0, sed: 0, oil: 0, waste: 0, dT: 0, bioMin: 100 };
@@ -118,17 +130,60 @@ export class Sim {
     const mk = (v = 0) => new Float32Array(N).fill(v);
     this.f = {
       bod: mk(1.5), path: mk(50), metal: mk(), sed: mk(), oil: mk(), oilBank: mk(),
-      wasteF: mk(), wasteB: mk(), micro: mk(), dT: mk(), dox: mk(9.7), bio: mk(96),
+      wasteF: mk(), wasteB: mk(), micro: mk(), microW: mk(), dT: mk(), dox: mk(9.7), bio: mk(96),
     };
     this.record();
   }
 
   pollute(id: PollutionId) {
-    if (this.sources[id] === undefined) this.sources[id] = this.t;
+    if (this.sources[id] !== undefined) return;
+    this.sources[id] = this.t;
+    this.events.push({ t: this.t, type: "start", id });
+  }
+
+  /** ferme une source : la contamination déjà émise et l'historique restent */
+  stop(id: PollutionId) {
+    if (this.sources[id] === undefined) return;
+    delete this.sources[id];
+    this.events.push({ t: this.t, type: "stop", id });
+  }
+
+  /** toutes les pollutions déclenchées au moins une fois, actives ou arrêtées */
+  everPolluted(): PollutionId[] {
+    return POLLUTIONS.filter((p) => this.sources[p] !== undefined || this.events.some((e) => e.type === "start" && e.id === p));
   }
 
   hasPollution() {
-    return Object.keys(this.sources).length > 0;
+    return this.everPolluted().length > 0;
+  }
+
+  /** contamination qui subsiste, indépendamment de l'état des sources */
+  residual() {
+    const max = (a: Float32Array) => a.reduce((x, y) => Math.max(x, y), 0);
+    const sum = (a: Float32Array) => a.reduce((x, y) => x + y, 0);
+    const f = this.f;
+    return {
+      sediment: max(f.sed), bankOil: max(f.oilBank), bankWaste: max(f.wasteB),
+      micro: (sum(f.micro) + sum(f.microW)) / N, fish: this.fishAcc, soil: this.soil,
+      dissolvedMetal: max(f.metal), slick: max(f.oil), heat: max(f.dT),
+      organic: Math.max(0, max(f.bod) - 3),
+    };
+  }
+
+  /** copie exacte et indépendante de l'état scientifique */
+  clone(): Sim {
+    const c = new Sim();
+    for (const k of Object.keys(this.f) as (keyof Fields)[]) c.f[k] = this.f[k].slice();
+    c.t = this.t; c.flow = this.flow; c.intensity = this.intensity;
+    c.sources = { ...this.sources }; c.actions = { ...this.actions };
+    c.soil = this.soil; c.fishAcc = this.fishAcc; c.tourism = this.tourism; c.crop = this.crop;
+    c.recoveredOil = this.recoveredOil; c.microSea = this.microSea;
+    c.events = this.events.map((e) => ({ ...e }));
+    c.history = this.history.slice();
+    c.snapshot = this.snapshot;
+    c.peak = { ...this.peak }; c.worst = { ...this.worst };
+    c.nextRecord = this.nextRecord;
+    return c;
   }
 
   toggleAction(id: ActionId, on: boolean) {
@@ -136,7 +191,11 @@ export class Sim {
       if (this.actions[id] !== undefined) return;
       if (!this.snapshot && this.hasPollution()) this.takeSnapshot();
       this.actions[id] = this.t;
-    } else delete this.actions[id];
+      this.events.push({ t: this.t, type: "on", id });
+    } else if (this.actions[id] !== undefined) {
+      delete this.actions[id];
+      this.events.push({ t: this.t, type: "off", id });
+    }
   }
 
   takeSnapshot() {
@@ -195,6 +254,8 @@ export class Sim {
     this.advect(f.wasteF, 0, c);
     this.advect(f.dT, 0, c);
     this.advect(f.dox, 9.7, c);
+    this.microSea += f.microW[N - 1] * c;
+    this.advect(f.microW, 0, c);
 
     // 2. Rejets : apport de masse (dilué par le débit)
     const inject = (field: Float32Array, pos: number, conc: number) => {
@@ -262,7 +323,12 @@ export class Sim {
       f.wasteB[i] += beach * 0.18;
       const frag = f.wasteB[i] * 0.008 * dt;
       f.wasteB[i] -= frag;
-      f.micro[i] += frag * 0.8 + f.wasteF[i] * 0.0015 * dt;
+      f.micro[i] += frag * 0.5;
+      f.microW[i] += frag * 0.3 + f.wasteF[i] * 0.0015 * dt;
+      // les microplastiques en suspension se déposent surtout là où l'eau ralentit
+      const deposit = f.microW[i] * (marsh || estuary ? 0.5 : 0.15) * dt;
+      f.microW[i] -= deposit;
+      f.micro[i] += deposit;
 
       // ── Interventions ──
       if (eWet > 0 && i >= w0 && i <= w1) {
@@ -273,8 +339,10 @@ export class Sim {
       }
       if (eBoom > 0 && (i === boomCell || i === boomCell + 1)) {
         const r = Math.min(0.9, 14 * eBoom * dt * Q);
-        f.oil[i] -= f.oil[i] * r;
-        f.wasteF[i] -= f.wasteF[i] * r * 0.8;
+        const caught = f.oil[i] * r * boomEfficiency(Q);
+        f.oil[i] -= caught;
+        this.recoveredOil += caught;
+        f.wasteF[i] -= f.wasteF[i] * r * 0.8 * boomEfficiency(Q);
       }
       if (eClean > 0) {
         f.wasteB[i] -= f.wasteB[i] * 0.3 * eClean * dt;
@@ -334,7 +402,7 @@ export class Sim {
     const fS = 1 / (1 + Math.pow(f.sed[i] / 70, 2));
     const fO = 1 / (1 + Math.pow((f.oil[i] + f.oilBank[i] * 0.7) / 22, 1.5));
     const fT = f.dT[i] < 1.5 ? 1 : Math.max(0.2, 1 - (f.dT[i] - 1.5) / 8);
-    const fW = 1 / (1 + (f.wasteF[i] + f.wasteB[i] * 1.5) / 70 + f.micro[i] / 60);
+    const fW = 1 / (1 + (f.wasteF[i] + f.wasteB[i] * 1.5) / 70 + (f.micro[i] + f.microW[i]) / 60);
     const fB = 1 / (1 + Math.max(0, f.bod[i] - 3) / 30);
     return 96 * fDO * fM * fS * fO * fT * fW * fB;
   }

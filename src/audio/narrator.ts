@@ -9,12 +9,25 @@ import { SEGMENTS } from "./narrationData";
 
 export type NarratorStatus = "idle" | "loading" | "playing" | "paused" | "ended";
 
+/** Lit un fichier inclus dans la page (data:) sans requête : fonctionne aussi en file:// hors ligne. */
+export async function readAsset(url: string): Promise<ArrayBuffer> {
+  if (url.startsWith("data:")) {
+    const bin = atob(url.slice(url.indexOf(",") + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
+  return (await fetch(url)).arrayBuffer();
+}
+
 export class Narrator {
   status: NarratorStatus = "idle";
   index = -1;
   private buffer: AudioBuffer | null = null;
   private loading: Promise<void> | null = null;
   private failed = false;
+  /** choix « continuer sans le son » quand le navigateur bloque l'audio */
+  private silent = false;
   private source: AudioBufferSourceNode | null = null;
   private envelope: GainNode | null = null;
   private offset = 0;      // position (s) dans le segment à la dernière (re)prise
@@ -38,16 +51,32 @@ export class Narrator {
     return this.offset;
   }
 
+  /** la voix devrait jouer mais le navigateur a suspendu l'audio */
+  get blocked() {
+    return this.status === "playing" && !!this.source && !!audio.ctx && audio.ctx.state !== "running";
+  }
+
+  /** bascule sur l'horloge virtuelle (sous-titres seuls) sans perdre la position */
+  continueSilently(silent = true) {
+    const pos = this.position;
+    this.silent = silent;
+    this.halt();
+    this.offset = this.virtual = pos;
+    if (this.status === "playing" && !silent) this.start();
+  }
+
+  get isSilent() { return this.silent; }
+
   /** true si la voix réelle est utilisable */
   get hasVoice() {
-    return !!audio.ctx && !this.failed && !!this.url;
+    return !!audio.ctx && !this.failed && !this.silent && !!this.url;
   }
 
   load(): Promise<void> {
-    if (this.buffer || this.failed || !audio.ctx || !this.url) return Promise.resolve();
+    if (this.buffer || this.failed || !audio.ctx || !this.url) return this.loading ?? Promise.resolve();
     this.loading ??= (async () => {
       try {
-        const data = await (await fetch(this.url!)).arrayBuffer();
+        const data = await readAsset(this.url!);
         // décodage à 24 kHz (fréquence d'origine) : deux fois moins de mémoire sur mobile
         const Off = window.OfflineAudioContext;
         const decoder: BaseAudioContext = Off ? new Off(1, 1, 24000) : audio.ctx!;
@@ -113,7 +142,7 @@ export class Narrator {
   private start() {
     const ctx = audio.ctx;
     this.virtual = this.offset;
-    if (!ctx || !this.buffer || this.index < 0) return;
+    if (this.silent || !ctx || !this.buffer || this.index < 0) return;
     this.halt();
     const seg = SEGMENTS[this.index];
     const left = seg.end - seg.start - this.offset;

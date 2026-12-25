@@ -1,0 +1,16 @@
+RIVERLAB V3 — édition hors ligne
+
+1. Copiez tout ce dossier sur l'ordinateur ou la clé USB.
+2. Double-cliquez sur RiverLab_V3_Hors_ligne.html (Chrome ou Edge conseillés).
+3. Cliquez une fois dans la page pour autoriser le son.
+4. Pour projeter : bouton « Projection » (ou touche P), puis « Plein écran ».
+
+Aucune connexion Internet, installation ou compte n'est nécessaire.
+(Seuls les liens vers les références scientifiques, dans l'aide, ont besoin d'Internet.)
+
+En cas de souci
+- Pas de 3D : la carte 2D s'active automatiquement ; toutes les activités restent possibles.
+- Pas de son : utilisez le message « Activer le son », ou continuez avec les sous-titres.
+- Ordinateur lent : Outils > Qualité d'affichage > Éco.
+
+Les valeurs affichées sont simulées : ni mesures réelles, ni conformité réglementaire.

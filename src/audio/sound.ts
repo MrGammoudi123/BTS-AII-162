@@ -64,7 +64,7 @@ function build() {
   const ctx = audio.ctx!;
   bus = ctx.createGain();
   bus.gain.value = 1.3;
-  bus.connect(audio.sfxBus!);
+  bus.connect(audio.ambienceBus!);
   layers = {
     water: loop("bandpass", 700, 0.7, 0.23, 220),
     falls: loop("highpass", 900, 0.5, 0.4, 200),

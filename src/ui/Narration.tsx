@@ -63,8 +63,8 @@ export function GuidedPanel({ game }: { game: Game }) {
   );
 }
 
-export function Caption({ game, bottom, left, right }: { game: Game; bottom: number; left: number; right: number }) {
-  if (game.mode !== "guided" || !audio.settings.captions || game.narrator.status === "ended" || game.modal || game.inspect) return null;
+export function Caption({ game, bottom, left, right, overCard }: { game: Game; bottom: number; left: number; right: number; overCard?: boolean }) {
+  if (game.mode !== "guided" || !audio.settings.captions || game.narrator.status === "ended" || game.modal || (game.inspect && !overCard)) return null;
   const cue = SEGMENTS[game.guideStep].cues[game.cueIndex];
   return (
     <div className="subtitles" style={{ bottom, left, right }} aria-hidden>
@@ -106,7 +106,10 @@ export function AudioMixer({ floating = false }: { floating?: boolean }) {
           <label>Voix <b>{Math.round(s.voice * 100)} %</b>
             <input type="range" min={0} max={1.5} step={0.05} value={s.voice} onChange={(e) => set({ voice: Number(e.target.value), muted: false })} />
           </label>
-          <label>Ambiance et effets <b>{Math.round(s.sfx * 100)} %</b>
+          <label>Ambiance <b>{Math.round(s.ambience * 100)} %</b>
+            <input type="range" min={0} max={1.5} step={0.05} value={s.ambience} onChange={(e) => set({ ambience: Number(e.target.value), muted: false })} />
+          </label>
+          <label>Effets d'interaction <b>{Math.round(s.sfx * 100)} %</b>
             <input type="range" min={0} max={1.5} step={0.05} value={s.sfx} onChange={(e) => set({ sfx: Number(e.target.value), muted: false })} onPointerUp={() => sfx("complete")} />
           </label>
           <label className="row"><input type="checkbox" checked={s.captions} onChange={(e) => set({ captions: e.target.checked })} /> Sous-titres</label>

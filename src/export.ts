@@ -7,8 +7,12 @@ import narrationUrl from "../assets/narration/RiverLab_Narration_AI_Studio.mp3";
 const files = import.meta.glob(
   [
     "/src/**/*.{ts,tsx,css}",
+    "/tests/**/*.{ts,mjs}",
+    "/release/LISEZMOI.txt",
     "/scripts/*.{ts,mjs,py}",
     "/docs/*.{md,json}",
+    "/playwright.config.*",
+    "/LICENSES.md",
     "/README.md",
     "/index.html",
     "/package.json",
@@ -27,7 +31,7 @@ export async function downloadProject() {
   const url = URL.createObjectURL(new Blob([zip as BlobPart], { type: "application/zip" }));
   const a = document.createElement("a");
   a.href = url;
-  a.download = "riverlab-v2.zip";
+  a.download = "riverlab-v3-sources.zip";
   document.body.appendChild(a);
   a.click();
   a.remove();

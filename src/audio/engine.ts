@@ -2,10 +2,10 @@
  * Moteur audio commun (Web Audio) : un bus « voix », un bus « effets + ambiance ».
  * Tout est local : la voix est le fichier fourni, les sons sont synthétisés ici (œuvre originale).
  */
-export type AudioSettings = { voice: number; sfx: number; muted: boolean; captions: boolean };
+export type AudioSettings = { voice: number; sfx: number; ambience: number; muted: boolean; captions: boolean };
 
 const KEY = "riverlab-audio-v2";
-const DEFAULTS: AudioSettings = { voice: 1, sfx: 0.7, muted: false, captions: true };
+const DEFAULTS: AudioSettings = { voice: 1, sfx: 0.7, ambience: 0.6, muted: false, captions: true };
 
 function loadSettings(): AudioSettings {
   try {
@@ -20,6 +20,7 @@ class Engine {
   settings = loadSettings();
   voiceBus: GainNode | null = null;
   sfxBus: GainNode | null = null;
+  ambienceBus: GainNode | null = null;
   private master: GainNode | null = null;
   private noise: AudioBuffer | null = null;
 
@@ -38,6 +39,8 @@ class Engine {
         this.master.connect(limiter).connect(ctx.destination);
         this.voiceBus = ctx.createGain();
         this.sfxBus = ctx.createGain();
+        this.ambienceBus = ctx.createGain();
+        this.ambienceBus.connect(this.master);
         this.voiceBus.connect(this.master);
         this.sfxBus.connect(this.master);
         this.apply();
@@ -61,7 +64,8 @@ class Engine {
   private apply() {
     const ctx = this.ctx;
     if (!ctx) return;
-    const { voice, sfx, muted } = this.settings;
+    const { voice, sfx, muted, ambience } = this.settings;
+    this.ambienceBus!.gain.setTargetAtTime(ambience, ctx.currentTime, 0.05);
     this.master!.gain.setTargetAtTime(muted ? 0 : 1, ctx.currentTime, 0.02);
     this.voiceBus!.gain.setTargetAtTime(voice, ctx.currentTime, 0.02);
     this.sfxBus!.gain.setTargetAtTime(sfx, ctx.currentTime, 0.05);

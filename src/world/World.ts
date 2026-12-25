@@ -5,7 +5,7 @@ import { buildScenery } from "./scenery";
 import { Water } from "./water";
 import { Life } from "./life";
 import { buildFacilities, type Facility } from "./facilities";
-import { POS, POLLUTIONS, type ActionId, type Sim, type Impacts } from "../sim/model";
+import { POS, POLLUTIONS, type ActionId, type PollutionId, type Sim, type Impacts } from "../sim/model";
 import type { Lens } from "../sim/content";
 import type { ViewId, FollowId, MoodId } from "./views";
 import { Effects, Tracers, MOODS, blendMood, cloneMood, skyDome, type Mood } from "./effects";
@@ -13,6 +13,7 @@ import { Ecosystem } from "./ecosystem";
 import { cellOf, N } from "../sim/model";
 import { nearest } from "./terrain";
 import { sfx } from "../audio/sound";
+import type { Quality, SceneView } from "./types";
 
 export type { ViewId };
 
@@ -71,7 +72,49 @@ const VIEWS: Record<ViewId, CamView> = {
   "works:riparian": view(0.62, 34, 0.2, 0.75, 0),
 };
 
-export class World {
+function makeBeacon() {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshBasicMaterial({ color: "#fff27a", depthTest: false, transparent: true, opacity: 0.92, fog: false });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.13, 6, 32), mat);
+  ring.rotation.x = Math.PI / 2;
+  const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.3, 8), mat);
+  arrow.rotation.x = Math.PI;
+  g.add(ring, arrow);
+  g.renderOrder = 5;
+  return g;
+}
+
+export class World implements SceneView {
+  readonly kind = "3d" as const;
+  private quality: Quality = "auto";
+  private lost = false;
+  private shadowEvery = 0.4;
+  onContext?: (lost: boolean) => void;
+  private beacon = makeBeacon();
+  private spotAt: { pos: THREE.Vector3; until: number } | null = null;
+
+  spotlight(p: PollutionId | null) {
+    if (!p) { this.spotAt = null; return; }
+    const s = POS[p];
+    this.spotAt = { pos: at(s, halfWidth(s) * 0.55).setY(level(s) + 0.12), until: performance.now() + 7000 };
+  }
+
+  /** anneau + flèche : sur le rejet qui démarre, puis sur le front suivi par la caméra */
+  private updateBeacon(sim: Sim) {
+    const b = this.beacon;
+    if (this.spotAt && performance.now() > this.spotAt.until) this.spotAt = null;
+    let pos: THREE.Vector3 | null = null;
+    if (this.following) {
+      const s = this.followS(this.following, sim);
+      pos = at(s, 0).setY(level(s) + 0.12);
+    } else if (this.spotAt) pos = this.spotAt.pos;
+    b.visible = !!pos;
+    if (!pos) return;
+    b.position.copy(pos);
+    const pulse = this.calm ? 0 : Math.sin(this.time * 4);
+    b.children[0].scale.setScalar(1 + pulse * 0.14);
+    b.children[1].position.y = 3.1 + pulse * 0.25;
+  }
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(30, 1, 1, 900);
@@ -130,6 +173,10 @@ export class World {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     container.appendChild(this.renderer.domElement);
+    // perte du contexte graphique : la simulation et la voix continuent, l'affichage est signalé
+    this.renderer.domElement.addEventListener("webglcontextlost", (e) => { e.preventDefault(); this.lost = true; this.onContext?.(true); });
+    this.renderer.domElement.addEventListener("webglcontextrestored", () => { this.lost = false; this.renderer.shadowMap.needsUpdate = true; this.onContext?.(false); });
+    document.addEventListener("visibilitychange", this.onVisibility);
     this.renderer.domElement.style.touchAction = "none";
     this.renderer.domElement.setAttribute("aria-label", "Vallée en 3D : glisser pour tourner, molette ou pincer pour zoomer");
 
@@ -160,7 +207,8 @@ export class World {
     this.tracers = new Tracers(this.pointScale, small);
     this.effects = new Effects(this.pointScale);
     this.effects.onSplash = () => sfx("drop");
-    this.scene.add(this.eco.group, this.tracers.points, this.effects.group);
+    this.beacon.visible = false;
+    this.scene.add(this.eco.group, this.tracers.points, this.effects.group, this.beacon);
     for (const f of Object.values(this.facilities)) {
       f.group.visible = false;
       this.scene.add(f.group);
@@ -189,6 +237,38 @@ export class World {
     this.resize();
     this.apply(this.fit(VIEWS.overview));
     this.raf = requestAnimationFrame(this.loop);
+  }
+
+  private onVisibility = () => { this.last = 0; };
+
+  setReducedMotion(on: boolean) { this.calm = on; if (on) this.drift = 0; }
+
+  /** présentation uniquement : aucun réglage ne touche à la simulation */
+  setQuality(q: Quality) {
+    this.quality = q;
+    const dpr = window.devicePixelRatio || 1;
+    const small = Math.min(window.innerWidth, window.innerHeight) < 700;
+    this.ratio = q === "eco" ? Math.min(dpr, 0.9) : q === "cinema" ? Math.min(Math.max(dpr, 1.25), 2) : Math.min(dpr, small ? 1.5 : q === "standard" ? 1.5 : 1.75);
+    this.renderer.setPixelRatio(this.ratio);
+    this.sun.castShadow = q !== "eco";
+    this.shadowEvery = q === "cinema" ? 0.15 : 0.4;
+    const size = q === "cinema" ? 2048 : small || q === "standard" ? 1024 : 2048;
+    if (this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.setScalar(size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
+    this.water.uniforms.uDetail.value = q === "eco" ? 0 : q === "cinema" ? 2 : 1;
+    this.effects.lowQuality = q === "eco";
+    this.tracers.points.geometry.setDrawRange(0, q === "eco" ? Math.floor(this.tracers.points.geometry.attributes.position.count * 0.5) : Infinity);
+    this.renderer.shadowMap.needsUpdate = true;
+    this.perf = { acc: 0, n: 0 };
+    this.resize();
+  }
+
+  cancelIntro() {
+    this.intro = null;
+    this.tween = null;
   }
 
   private resize() {
@@ -464,11 +544,14 @@ export class World {
     this.raf = requestAnimationFrame(this.loop);
     const raw = (now - this.last) / 1000;
     const dt = Math.min(0.1, this.last ? raw : 0.016);
+    // le jeu reçoit le temps réel (jusqu'à 1 s) : la voix et la science ne prennent pas de retard à bas débit d'images
+    const gameDt = Math.min(1, this.last ? raw : 0.016);
     const camDt = Math.min(0.25, this.last ? raw : 0.016);
     this.last = now;
     this.time += dt;
-    const { sim, impacts, lens } = this.tick(dt);
+    const { sim, impacts, lens } = this.tick(gameDt);
     this.lastSim = sim;
+    if (this.lost) return;
 
     if (this.intro) this.introFrame(camDt);
     if (this.tween) {
@@ -548,11 +631,12 @@ export class World {
         this.effects.burst(f.group.position.clone().setY(level(0.6) + 0.3), "#7a6248", 3, { speed: 0.9, up: 0.6, size: 0.6, grav: 1, alpha: 0.7 });
     }
     this.effects.update(this.time, dt);
+    this.updateBeacon(sim);
 
     this.shadowTimer -= dt;
     if (this.shadowTimer <= 0) {
       this.renderer.shadowMap.needsUpdate = true;
-      this.shadowTimer = 0.4;
+      this.shadowTimer = this.shadowEvery;
     }
     this.renderer.render(this.scene, this.camera);
     this.container.dataset.calls = String(this.renderer.info.render.calls);
@@ -561,7 +645,10 @@ export class World {
 
     // qualité adaptative : on réduit la résolution si la machine peine
     this.perf.acc += raw; this.perf.n++;
-    if (this.perf.acc > 3) {
+    if (this.perf.acc > 3 && this.quality !== "auto") {
+      this.container.dataset.fps = (this.perf.n / this.perf.acc).toFixed(0);
+      this.perf = { acc: 0, n: 0 };
+    } else if (this.perf.acc > 3) {
       const fps = this.perf.n / this.perf.acc;
       this.container.dataset.fps = fps.toFixed(0);
       if (fps < 24 && this.ratio <= 0.8) {
@@ -580,6 +667,7 @@ export class World {
 
   dispose() {
     cancelAnimationFrame(this.raf);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     this.ro.disconnect();
     this.controls.dispose();
     this.scene.traverse((o) => {
