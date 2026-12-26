@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Analytics } from "@vercel/analytics/react";
 import { Game } from "./game/Game";
 import { INTRO_CAPTIONS } from "./game/guide";
 import { World, ZONES } from "./world/World";
@@ -380,6 +381,7 @@ export default function App() {
       )}
 
       <Modals game={game} />
+      <Analytics />
     </main>
   );
 }
